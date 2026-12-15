@@ -203,10 +203,12 @@ func (c *Client) buildBody(messages []api.Message, opts *api.Options, stream boo
 	s := c.cfg.Settings
 	wireMessages := c.convertMessages(messages)
 	if opts != nil && opts.RuntimeNotice != "" {
-		wireMessages = append(
-			wireMessages,
-			c.convertMessages([]api.Message{{Role: "system", Content: opts.RuntimeNotice}})...,
-		)
+		runtimeMessage := c.convertMessages([]api.Message{{Role: "system", Content: opts.RuntimeNotice}})[0]
+		if len(wireMessages) == 0 || (wireMessages[0].Role != "system" && wireMessages[0].Role != "developer") {
+			wireMessages = append([]wireMessage{runtimeMessage}, wireMessages...)
+		} else {
+			appendInstructionText(&wireMessages[0], opts.RuntimeNotice)
+		}
 	}
 	body := map[string]any{
 		"model":    c.cfg.Endpoint.Model,
@@ -271,6 +273,25 @@ func (c *Client) buildBody(messages []api.Message, opts *api.Options, stream boo
 		}
 	}
 	return body, nil
+}
+
+// appendInstructionText keeps runtime recovery context in the first
+// instruction message. OpenAI-compatible endpoints commonly reject system
+// messages that appear after user, assistant, or tool messages.
+func appendInstructionText(message *wireMessage, text string) {
+	if message == nil || text == "" {
+		return
+	}
+	switch content := message.Content.(type) {
+	case string:
+		message.Content = content + "\n" + text
+	case []wirePart:
+		message.Content = append(content, wirePart{Type: "text", Text: text})
+	case nil:
+		message.Content = text
+	default:
+		message.Content = fmt.Sprint(content) + "\n" + text
+	}
 }
 
 func (c *Client) applySampling(body map[string]any, opts *api.Options) {
