@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/config"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
 )
 
@@ -52,5 +57,43 @@ func TestDocumentLibraryReadsTextWithoutRemoteParser(t *testing.T) {
 	}
 	if _, err := h.readDocument(c, "policy.pdf", nil); err == nil {
 		t.Fatal("PDF should require the remote parser")
+	}
+}
+
+type documentLibraryKBLookup struct {
+	interfaces.KnowledgeBaseService
+	kb *types.KnowledgeBase
+}
+
+func (s documentLibraryKBLookup) GetKnowledgeBaseByID(context.Context, string) (*types.KnowledgeBase, error) {
+	return s.kb, nil
+}
+
+func TestDocumentLibraryLinkWriteScope(t *testing.T) {
+	kb := &types.KnowledgeBase{ID: "travel", TenantID: 11, CreatorID: "owner"}
+	h := &DocumentLibraryHandler{cfg: &config.Config{}, kbService: documentLibraryKBLookup{kb: kb}}
+	for _, tc := range []struct {
+		name   string
+		caller types.Caller
+		allow  bool
+	}{
+		{"creator", types.Caller{TenantID: 11, UserID: "owner", Role: types.TenantRoleContributor}, true},
+		{"other contributor", types.Caller{TenantID: 11, UserID: "other", Role: types.TenantRoleContributor}, false},
+		{"admin", types.Caller{TenantID: 11, UserID: "admin", Role: types.TenantRoleAdmin}, true},
+		{"other workspace", types.Caller{TenantID: 22, UserID: "owner", Role: types.TenantRoleAdmin}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := types.WithCaller(context.Background(), tc.caller)
+			c := &gin.Context{Request: httptest.NewRequest("POST", "/", nil).WithContext(ctx)}
+			c.Set(types.TenantIDContextKey.String(), tc.caller.TenantID)
+			scoped, err := h.linkWriteContext(c, kb.ID)
+			if (err == nil) != tc.allow || (access.RequireKBWrite(scoped, kb) == nil) != tc.allow {
+				t.Fatalf("expected write permission %t, got %v", tc.allow, err)
+			}
+			if access.HasKBGrant(scoped, "other", kb.TenantID, types.OrgRoleEditor) ||
+				access.HasKBGrant(c.Request.Context(), kb.ID, kb.TenantID, types.OrgRoleEditor) {
+				t.Fatal("grant escaped the linked KB operation")
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +20,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
+	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -42,6 +46,7 @@ type documentRuleConflict struct {
 }
 
 type DocumentLibraryHandler struct {
+	cfg              *config.Config
 	db               *gorm.DB
 	fileService      interfaces.FileService
 	tenantService    interfaces.TenantService
@@ -52,6 +57,7 @@ type DocumentLibraryHandler struct {
 }
 
 func NewDocumentLibraryHandler(
+	cfg *config.Config,
 	db *gorm.DB,
 	fileService interfaces.FileService,
 	tenantService interfaces.TenantService,
@@ -61,7 +67,7 @@ func NewDocumentLibraryHandler(
 	knowledgeService interfaces.KnowledgeService,
 ) *DocumentLibraryHandler {
 	return &DocumentLibraryHandler{
-		db: db, fileService: fileService, tenantService: tenantService,
+		cfg: cfg, db: db, fileService: fileService, tenantService: tenantService,
 		storageResolver: storageResolver, documentReader: documentReader,
 		kbService: kbService, knowledgeService: knowledgeService,
 	}
@@ -545,6 +551,30 @@ func (h *DocumentLibraryHandler) refreshDocumentLibraryLinks(c *gin.Context, ten
 	}
 }
 
+// Links are supplied in the request body or loaded from storage, so there is
+// no :kb_id route guard. Recheck ownership and grant only the current KB for
+// each write, including replacements initiated by a later upload or restore.
+func (h *DocumentLibraryHandler) linkWriteContext(c *gin.Context, kbID string) (context.Context, error) {
+	ctx := c.Request.Context()
+	kb, err := h.kbService.GetKnowledgeBaseByID(ctx, kbID)
+	if err != nil || kb == nil || kb.ID != kbID || kb.TenantID != documentLibraryTenant(c) {
+		return ctx, access.ErrNotFound
+	}
+	if err := middleware.EvaluateOwnershipOrRole(ctx, h.cfg, types.TenantRoleAdmin,
+		func() (string, error) { return kb.CreatorID, nil }); err != nil {
+		return ctx, access.ErrForbidden
+	}
+	grant, err := access.ResolveKB(ctx, middleware.KBAccessRequest(c), kb, types.OrgRoleEditor, nil, nil)
+	if err != nil {
+		return ctx, access.ErrForbidden
+	}
+	scoped := grant.Context(ctx)
+	if err := access.RequireKBWrite(scoped, kb); err != nil {
+		return ctx, err
+	}
+	return scoped, nil
+}
+
 func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	var request struct {
@@ -559,6 +589,15 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
 		return
 	}
+	writeCtx, err := h.linkWriteContext(c, request.KnowledgeBaseID)
+	if errors.Is(err, access.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "知识库不存在"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "无权修改该知识库"})
+		return
+	}
 	var existing types.DocumentLibraryLink
 	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND document_id = ? AND knowledge_base_id = ?",
 		tenantID, document.ID, request.KnowledgeBaseID).First(&existing).Error; err == nil {
@@ -566,11 +605,6 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 		return
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "知识库关联读取失败"})
-		return
-	}
-	kb, err := h.kbService.GetKnowledgeBaseByID(c.Request.Context(), request.KnowledgeBaseID)
-	if err != nil || kb == nil || kb.TenantID != tenantID {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "知识库不存在"})
 		return
 	}
 	var version types.DocumentLibraryVersion
@@ -591,7 +625,7 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 	}
 	defer cleanup()
 	metadata := map[string]string{"document_library_id": document.ID, "document_library_version": fmt.Sprint(version.Version)}
-	knowledge, createErr := h.knowledgeService.CreateKnowledgeFromFile(c.Request.Context(), kb.ID, fileHeader,
+	knowledge, createErr := h.knowledgeService.CreateKnowledgeFromFile(writeCtx, request.KnowledgeBaseID, fileHeader,
 		metadata, nil, version.FileName, nil, "document_library", nil)
 	var duplicate *types.DuplicateKnowledgeError
 	if createErr != nil && (knowledge == nil || knowledge.ID == "" || !errors.As(createErr, &duplicate)) {
@@ -599,7 +633,7 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 		return
 	}
 	link := types.DocumentLibraryLink{
-		ID: uuid.NewString(), TenantID: tenantID, DocumentID: document.ID, KnowledgeBaseID: kb.ID,
+		ID: uuid.NewString(), TenantID: tenantID, DocumentID: document.ID, KnowledgeBaseID: request.KnowledgeBaseID,
 		KnowledgeID: knowledge.ID, PendingVersion: version.Version, SyncStatus: "processing",
 	}
 	if knowledge.ParseStatus == types.ParseStatusCompleted {
@@ -610,7 +644,7 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 	if err := h.db.WithContext(c.Request.Context()).Create(&link).Error; err != nil {
 		// A duplicate refers to existing knowledge, not an upload we can roll back.
 		if createErr == nil && knowledge.ID != "" {
-			_ = h.knowledgeService.DeleteKnowledge(c.Request.Context(), knowledge.ID)
+			_ = h.knowledgeService.DeleteKnowledge(writeCtx, knowledge.ID)
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "知识库关联保存失败"})
 		return
@@ -631,7 +665,11 @@ func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, docume
 	defer cleanup()
 	for _, link := range links {
 		metadata := map[string]string{"document_library_id": documentID, "document_library_version": fmt.Sprint(version)}
-		knowledge, replaceErr := h.knowledgeService.ReplaceKnowledgeFile(c.Request.Context(), link.KnowledgeID, fileHeader, fileName, metadata)
+		writeCtx, replaceErr := h.linkWriteContext(c, link.KnowledgeBaseID)
+		var knowledge *types.Knowledge
+		if replaceErr == nil {
+			knowledge, replaceErr = h.knowledgeService.ReplaceKnowledgeFile(writeCtx, link.KnowledgeID, fileHeader, fileName, metadata)
+		}
 		status := "processing"
 		pendingVersion := version
 		syncedVersion := link.SyncedVersion
