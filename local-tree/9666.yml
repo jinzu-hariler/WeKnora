@@ -1,0 +1,21 @@
+services:
+  ui9666:
+    image: weknora-tree/go:snapshot-1216
+    working_dir: /src
+    entrypoint: ["/opt/node/bin/node", "node_modules/vite/bin/vite.js"]
+    command: ["--host", "0.0.0.0", "--port", "9666", "--strictPort"]
+    environment:
+      VITE_DEV_PROXY_TARGET: http://app:8080
+      CHOKIDAR_USEPOLLING: "true"
+      CHOKIDAR_INTERVAL: "1500"
+    volumes:
+      - ../frontend:/src:ro
+      - deps:/src/node_modules
+      - node:/opt/node:ro
+    depends_on:
+      app: {condition: service_healthy}
+    ports: ["127.0.0.1:9666:9666"]
+    networks: [default, browser]
+volumes:
+  deps: {external: true, name: weknora-tree-deps}
+  node: {external: true, name: weknora-tree-node}
