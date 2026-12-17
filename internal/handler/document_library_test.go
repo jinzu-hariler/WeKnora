@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestDocumentLibraryTermsIndexesChineseBigramsAndWords(t *testing.T) {
@@ -34,5 +37,20 @@ func TestDocumentRuleConflictRequiresRelatedTextAndDifferentValues(t *testing.T)
 	}
 	if clausesMayConflict("普通城市住宿标准不超过500元/晚", "培训课程时长不少于600小时") {
 		t.Fatal("unrelated topics should not be flagged")
+	}
+}
+
+func TestDocumentLibraryReadsTextWithoutRemoteParser(t *testing.T) {
+	h := &DocumentLibraryHandler{}
+	c := &gin.Context{Request: httptest.NewRequest("POST", "/", nil)}
+	const content = "普通城市住宿标准不超过500元/晚"
+	for _, name := range []string{"policy.TXT", "policy.md", "policy.markdown"} {
+		got, err := h.readDocument(c, name, []byte(content))
+		if err != nil || got != content {
+			t.Errorf("readDocument(%s) = %q, %v", name, got, err)
+		}
+	}
+	if _, err := h.readDocument(c, "policy.pdf", nil); err == nil {
+		t.Fatal("PDF should require the remote parser")
 	}
 }

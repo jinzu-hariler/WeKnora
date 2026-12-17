@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -852,12 +853,14 @@ func (h *DocumentLibraryHandler) DownloadVersion(c *gin.Context) {
 }
 
 func (h *DocumentLibraryHandler) readDocument(c *gin.Context, fileName string, body []byte) (string, error) {
-	if h.documentReader == nil {
-		return "", fmt.Errorf("document parser is unavailable")
+	ctx := c.Request.Context()
+	fileType := strings.TrimPrefix(strings.ToLower(filepath.Ext(fileName)), ".")
+	reader, err := docparser.NewReader(ctx, "", fileType, false, docparser.ReaderDeps{Remote: h.documentReader})
+	if err != nil {
+		return "", err
 	}
-	result, err := h.documentReader.Read(c.Request.Context(), &types.ReadRequest{
-		FileContent: body, FileName: fileName,
-		FileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(fileName)), "."),
+	result, err := reader.Read(ctx, &types.ReadRequest{
+		FileContent: body, FileName: fileName, FileType: fileType,
 	})
 	if err != nil {
 		return "", err
@@ -871,7 +874,8 @@ func (h *DocumentLibraryHandler) readDocument(c *gin.Context, fileName string, b
 func documentLibraryTerms(content string) []string {
 	runes := []rune(strings.ToLower(content))
 	seen := make(map[string]struct{})
-	terms := make([]string, 0, len(runes))
+	const limit = 25000
+	terms := make([]string, 0, min(limit, len(runes)))
 	latin := strings.Builder{}
 	flushLatin := func() {
 		term := latin.String()
@@ -884,6 +888,9 @@ func documentLibraryTerms(content string) []string {
 		}
 	}
 	for index, current := range runes {
+		if len(terms) >= limit {
+			break
+		}
 		if unicode.IsLetter(current) || unicode.IsDigit(current) {
 			if current > unicode.MaxASCII {
 				flushLatin()
@@ -902,8 +909,8 @@ func documentLibraryTerms(content string) []string {
 		}
 	}
 	flushLatin()
-	if len(terms) > 25000 {
-		terms = terms[:25000]
+	if len(terms) > limit {
+		terms = terms[:limit]
 	}
 	return terms
 }
