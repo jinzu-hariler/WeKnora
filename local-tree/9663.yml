@@ -1,0 +1,12 @@
+services:
+  ui9663:
+    image: weknora-tree/ui:snapshot-1216
+    environment:
+      APP_HOST: app
+      APP_PORT: "8080"
+      APP_SCHEME: http
+      MAX_FILE_SIZE_MB: "50"
+    depends_on:
+      app: {condition: service_healthy}
+    ports: ["127.0.0.1:9663:80"]
+    networks: [default, browser]
