@@ -31,7 +31,7 @@ services:
     volumes:
       - auth:/run/docreader-auth:ro
     read_only: true
-    tmpfs: [/tmp:mode=1777,size=512m]
+    tmpfs: ["/tmp:mode=1777,size=512m"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
   app:
@@ -81,4 +81,3 @@ volumes:
   files: {external: true, name: weknora-tree-files}
   auth: {external: true, name: weknora-tree-auth}
   cache: {name: weknora-tree-redis}
-
