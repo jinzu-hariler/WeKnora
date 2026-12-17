@@ -3,11 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 backup="${WEKNORA_BACKUP:-../../10.6-20261216-071302}"
 action=${1:-up}
-compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml)
-for port in 9663 9666; do
-    if [[ -f $port.yml ]]; then compose+=(-f "$port.yml"); fi
-done
-if [[ -f backend-dev.yml && ! -f 9663.yml ]]; then compose+=(-f backend-dev.yml); fi
+compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml -f 9663.yml)
 case "$action" in
     down) "${compose[@]}" down --remove-orphans; exit ;;
     ps) "${compose[@]}" ps; exit ;;
@@ -51,23 +47,18 @@ seed() {
 seed pg 9663/pgdata-pg17.tar.gz 'tar -xzf -; test -s PG_VERSION; chown -R 999:999 .; chmod 700 .'
 seed files 9663/data-files.tar.gz 'tar -xzf -'
 seed auth 9663/docreader-auth.tar.gz 'tar -xzf -; test -s token'
-if [[ -f backend-dev.yml && ! -f 9663.yml ]]; then
-    seed devruntime 9666/backend-runtime.tar.gz 'tar -xzf -; test -x tmp/weknora-dev-server'
-fi
-if [[ -e 9666.yml ]]; then
-    mkdir -p ../frontend/node_modules
-    seed node 9666/node-linux.tar.gz 'tar -xzf - --strip-components=1; test -x bin/node'
-    seed deps shared/WeKnora.tar.gz 'tar -xzf - --strip-components=3 --exclude="*/node_modules/.vite" WeKnora/frontend/node_modules; test -e vite/bin/vite.js'
-fi
+mkdir -p ../frontend/node_modules
+seed node 9666/node-linux.tar.gz 'tar -xzf - --strip-components=1; test -x bin/node'
+seed deps shared/WeKnora.tar.gz 'tar -xzf - --strip-components=3 --exclude="*/node_modules/.vite" WeKnora/frontend/node_modules; test -e vite/bin/vite.js'
 if [[ $action == up ]]; then
     "${compose[@]}" up -d --wait --wait-timeout 160 --pull never --no-build --remove-orphans
-    for port in 9663 9666; do
-        if [[ -f $port.yml ]]; then
-            curl --noproxy '*' -fsS --retry 30 --retry-delay 2 --retry-all-errors --max-time 15 \
-                "http://127.0.0.1:$port/api/v1/auth/config" -o /dev/null
-            curl --noproxy '*' -fsS --retry 4 --retry-delay 2 --retry-all-errors --max-time 45 \
-                "http://127.0.0.1:$port/login" -o /dev/null
-            echo "http://127.0.0.1:$port/login"
-        fi
-    done
+    url=http://127.0.0.1:9663
+    curl --noproxy '*' -fsS --retry 30 --retry-delay 2 --retry-all-errors --max-time 15 \
+        "$url/api/v1/auth/config" -o /dev/null
+    page=$(curl --noproxy '*' -fsS --retry 4 --retry-delay 2 --retry-all-errors --max-time 45 "$url/login")
+    if [[ $page != *"/@vite/client"* || $page != *"/src/main.ts"* ]]; then
+        echo "Expected the source frontend on 9663. Check the running containers." >&2
+        exit 1
+    fi
+    echo "$url/login"
 fi
