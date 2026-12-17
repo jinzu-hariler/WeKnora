@@ -1,0 +1,84 @@
+name: weknora-tree
+services:
+  postgres:
+    image: weknora-tree/pg:snapshot-1216
+    command: [postgres, -c, shared_buffers=128MB, -c, work_mem=4MB, -c, maintenance_work_mem=96MB, -c, max_parallel_workers=2, -c, max_parallel_maintenance_workers=0, -c, cron.launch_active_jobs=off]
+    shm_size: 512m
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U weknora -d weknora"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  redis:
+    image: weknora-tree/redis:snapshot-1216
+    command: [redis-server, --appendonly, "yes"]
+    volumes:
+      - cache:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  docreader:
+    image: weknora-tree/docreader:snapshot-1216
+    environment:
+      DOCREADER_TOKEN_FILE: /run/docreader-auth/token
+      DOCREADER_GRPC_PORT: "50051"
+      DOCREADER_GRPC_MAX_WORKERS: "2"
+      DOCREADER_ODL_HYBRID: "off"
+    volumes:
+      - auth:/run/docreader-auth:ro
+    read_only: true
+    tmpfs: [/tmp:mode=1777,size=512m]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  app:
+    image: weknora-tree/app:snapshot-1216
+    env_file:
+      - path: .private/app.env
+        format: raw
+    environment:
+      DB_DRIVER: postgres
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: weknora
+      DB_NAME: weknora
+      REDIS_ADDR: redis:6379
+      REDIS_DB: "0"
+      RETRIEVE_DRIVER: postgres
+      STORAGE_TYPE: local
+      LOCAL_STORAGE_BASE_DIR: /data/files
+      DOCREADER_ADDR: docreader:50051
+      DOCREADER_TRANSPORT: grpc
+      DOCREADER_BUNDLED_TOKEN_FILE: /run/docreader-auth/token
+      AUTO_MIGRATE: "false"
+      AUTO_RECOVER_DIRTY: "false"
+      SERVER_PORT: "8080"
+      GOMAXPROCS: "2"
+      GIN_MODE: release
+      TZ: Asia/Shanghai
+    volumes:
+      - files:/data/files
+      - auth:/run/docreader-auth:ro
+      - ../config/config.yaml:/app/config/config.yaml:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      docreader: {condition: service_started}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/health]
+      interval: 4s
+      timeout: 5s
+      retries: 25
+networks:
+  default:
+    internal: true
+  browser: {}
+volumes:
+  pg: {external: true, name: weknora-tree-pg}
+  files: {external: true, name: weknora-tree-files}
+  auth: {external: true, name: weknora-tree-auth}
+  cache: {name: weknora-tree-redis}
+
