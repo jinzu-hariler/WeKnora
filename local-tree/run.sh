@@ -7,8 +7,8 @@ compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml -f 96
 case "$action" in
     down) "${compose[@]}" down --remove-orphans; exit ;;
     ps) "${compose[@]}" ps; exit ;;
-    up|prepare|config) ;;
-    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare]' >&2; exit 2 ;;
+    up|prepare|config|build) ;;
+    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build]' >&2; exit 2 ;;
 esac
 umask 077
 mkdir -p .private
@@ -28,7 +28,15 @@ fi
 if [[ $action == config ]]; then "${compose[@]}" config --services; exit; fi
 exec 9> .private/setup.lock
 flock -n 9 || { echo "Another setup is running" >&2; exit 1; }
+if [[ $action == build ]]; then
+    "${compose[@]}" build app
+    exit
+fi
 python3 images.py "$backup"
+# The server snapshot predates the document library API and migrations.
+if ! docker image inspect weknora-tree/app:main-documents >/dev/null 2>&1; then
+    "${compose[@]}" build app
+fi
 seed() {
     local name=weknora-tree-$1 archive=$2 cmd=$3
     if docker volume inspect "$name" >/dev/null 2>&1; then

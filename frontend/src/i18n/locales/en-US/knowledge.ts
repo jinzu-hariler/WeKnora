@@ -713,8 +713,33 @@ export default {
       publish: 'Publish'
     }
   },
+  documentLibrary: {
+    title: 'Document library', subtitle: 'Manage source files and versions, then find earlier versions by content',
+    search: 'Search documents', upload: 'Upload document', versions: 'Version history', latest: 'Current version',
+    empty: 'Your document library is empty', emptyHint: 'Uploaded originals are kept in the configured file storage.',
+    noResults: 'No documents found', candidateTitle: 'Possible earlier version found', candidateHint: 'Confirm whether this is the same document. Both versions will be kept.',
+    useCandidate: 'Upload as new version', createNew: 'Create separate document', cancel: 'Cancel', noCandidate: 'No likely match found',
+    uploadFailed: 'Upload failed', candidateFailed: 'Could not find candidate documents', uploadSuccess: 'Version saved',
+    parseFailed: 'Text extraction failed. The original file was kept.', fileName: 'File name', fileSize: 'Size',
+    version: 'V{version}', download: 'Download original', close: 'Close', matchedTerms: 'terms matched',
+    restore: 'Restore', restoreConfirm: 'Create a new current version from this version?', editTags: 'Edit tags',
+    saveTags: 'Save tags', tagsHint: 'Enter tags separated by commas', loadFailed: 'Could not load document library',
+    versionsFailed: 'Could not load version history', tagsFailed: 'Could not save tags', downloadFailed: 'Download failed', restoreFailed: 'Restore failed',
+    linkKnowledgeBases: 'Link knowledge bases', saveLinks: 'Save links', synced: 'Synced', syncFailed: 'Sync failed', syncing: 'Syncing',
+    noLinkedKnowledgeBases: 'No knowledge bases linked yet', chooseKnowledgeBases: 'Choose knowledge bases to sync', linksFailed: 'Could not load knowledge base links', linkFailed: 'Could not link knowledge base',
+    possibleConflicts: 'Possible conflicting rules found', conflictHint: 'Related clauses have different values. Check the original text because scope or effective dates may explain the difference.',
+    existingClause: 'Existing rule', uploadedClause: 'Rule in this upload', uploadAnyway: 'Continue upload', conflictCheckFailed: 'Conflict check is temporarily unavailable',
+    conflictReason: 'Related clauses have different values. Check their scope and effective dates.'
+  },
+  wikiLibrary: {
+    title: 'Wiki pages', subtitle: 'Browse recently updated Wiki content across knowledge bases', search: 'Search Wiki',
+    page: 'Page', empty: 'No Wiki pages yet', emptyHint: 'Pages appear here after Wiki is enabled for a knowledge base.',
+    noResults: 'No matching pages', noResultsHint: 'Try another title or content keyword.', retry: 'Retry'
+  },
   knowledgeList: {
     create: 'Create Knowledge Base',
+    openWikiLibrary: 'Wiki pages',
+    openDocumentLibrary: 'Document library',
     subtitle: 'Manage and organize your knowledge bases, supporting document-based and FAQ-based knowledge bases',
     sharedToOrgs: 'Shared to {count} space(s)',
     uninitializedBanner: 'Some knowledge bases are not initialized. Configure model information in settings before adding documents.',

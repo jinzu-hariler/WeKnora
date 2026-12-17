@@ -1031,8 +1031,33 @@ export default {
       }
     }
   },
+  documentLibrary: {
+    title: '文档库', subtitle: '统一管理原文件和版本，并从内容中查找可能的旧版',
+    search: '搜索文档', upload: '上传文档', versions: '版本历史', latest: '当前版本',
+    empty: '文档库还是空的', emptyHint: '上传文件后，原件会保存到配置的文件存储中。',
+    noResults: '没有找到文档', candidateTitle: '发现可能的旧版', candidateHint: '请确认是否属于同一份文档。确认后会保留新版本和原有版本。',
+    useCandidate: '作为新版', createNew: '作为新文档', cancel: '取消', noCandidate: '没有找到明显相似的文档',
+    uploadFailed: '上传失败', candidateFailed: '无法查找候选文档', uploadSuccess: '版本已保存',
+    parseFailed: '正文解析失败，可保留原件并稍后重试', fileName: '文件名', fileSize: '大小',
+    version: 'V{version}', download: '下载原件', close: '关闭', matchedTerms: '个关键词命中',
+    restore: '恢复', restoreConfirm: '将此版本复制为新的当前版本？', editTags: '编辑标签',
+    saveTags: '保存标签', tagsHint: '输入标签，用逗号分隔', loadFailed: '文档库加载失败',
+    versionsFailed: '版本记录加载失败', tagsFailed: '标签保存失败', downloadFailed: '文件下载失败', restoreFailed: '版本恢复失败',
+    linkKnowledgeBases: '关联知识库', saveLinks: '保存关联', synced: '已同步', syncFailed: '同步失败', syncing: '同步中',
+    noLinkedKnowledgeBases: '还没有关联知识库', chooseKnowledgeBases: '选择要同步的知识库', linksFailed: '知识库关联加载失败', linkFailed: '知识库关联失败',
+    possibleConflicts: '发现可能相互矛盾的规定', conflictHint: '系统找到主题和数值相近的条款。适用范围或生效时间不同也可能合理，请结合原文核对。',
+    existingClause: '已有文档中的规定', uploadedClause: '新文件中的规定', uploadAnyway: '继续上传', conflictCheckFailed: '冲突检查暂时不可用',
+    conflictReason: '相关条款的数值不同，请核对适用范围和生效时间'
+  },
+  wikiLibrary: {
+    title: 'Wiki 页面', subtitle: '跨知识库查看最近更新的 Wiki 内容', search: '搜索 Wiki',
+    page: '页面', empty: '还没有 Wiki 页面', emptyHint: '开启知识库的 Wiki 后，整理出的页面会显示在这里。',
+    noResults: '没有找到匹配的页面', noResultsHint: '试试其他标题或正文关键词。', retry: '重试'
+  },
   knowledgeList: {
     create: '新建知识库',
+    openWikiLibrary: 'Wiki 页面',
+    openDocumentLibrary: '文档库',
     subtitle: '管理和组织您的知识库，支持文档型和问答型知识库',
     sharedToOrgs: '已共享给 {count} 个空间',
     uninitializedBanner: '部分知识库尚未初始化，需要先在设置中配置模型信息才能添加知识文档',

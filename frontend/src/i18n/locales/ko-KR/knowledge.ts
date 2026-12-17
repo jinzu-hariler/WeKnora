@@ -1031,8 +1031,33 @@ export default {
       }
     }
   },
+  documentLibrary: {
+    title: '문서 라이브러리', subtitle: '원본과 버전을 관리하고 내용으로 이전 버전을 찾습니다',
+    search: '문서 검색', upload: '문서 업로드', versions: '버전 기록', latest: '현재 버전',
+    empty: '문서가 없습니다', emptyHint: '업로드한 원본은 설정된 파일 저장소에 보관됩니다.',
+    noResults: '문서를 찾을 수 없습니다', candidateTitle: '이전 버전일 수 있는 문서를 찾았습니다', candidateHint: '같은 문서인지 확인해 주세요. 두 버전 모두 보관됩니다.',
+    useCandidate: '새 버전으로 업로드', createNew: '별도 문서로 만들기', cancel: '취소', noCandidate: '일치하는 후보가 없습니다',
+    uploadFailed: '업로드 실패', candidateFailed: '후보 문서를 찾을 수 없습니다', uploadSuccess: '버전을 저장했습니다',
+    parseFailed: '본문을 추출하지 못했습니다. 원본 파일은 보관되었습니다.', fileName: '파일 이름', fileSize: '크기',
+    version: 'V{version}', download: '원본 다운로드', close: '닫기', matchedTerms: '개 키워드 일치',
+    restore: '복원', restoreConfirm: '이 버전으로 새 현재 버전을 만드시겠습니까?', editTags: '태그 편집',
+    saveTags: '태그 저장', tagsHint: '쉼표로 구분하여 태그 입력', loadFailed: '문서 라이브러리를 불러오지 못했습니다',
+    versionsFailed: '버전 기록을 불러오지 못했습니다', tagsFailed: '태그 저장 실패', downloadFailed: '다운로드 실패', restoreFailed: '복원 실패',
+    linkKnowledgeBases: '지식 베이스 연결', saveLinks: '연결 저장', synced: '동기화됨', syncFailed: '동기화 실패', syncing: '동기화 중',
+    noLinkedKnowledgeBases: '연결된 지식 베이스 없음', chooseKnowledgeBases: '동기화할 지식 베이스 선택', linksFailed: '연결을 불러오지 못했습니다', linkFailed: '연결 실패',
+    possibleConflicts: '상충할 수 있는 규정을 찾았습니다', conflictHint: '관련 조항의 값이 다릅니다. 적용 범위와 시행일이 다를 수도 있으므로 원문을 확인하세요.',
+    existingClause: '기존 문서 규정', uploadedClause: '업로드 파일 규정', uploadAnyway: '계속 업로드', conflictCheckFailed: '충돌 확인을 사용할 수 없습니다',
+    conflictReason: '관련 조항의 값이 다릅니다. 적용 범위와 시행일을 확인하세요.'
+  },
+  wikiLibrary: {
+    title: 'Wiki 페이지', subtitle: '지식 베이스 전체에서 최근 업데이트된 Wiki 보기', search: 'Wiki 검색',
+    page: '페이지', empty: '아직 Wiki 페이지가 없습니다', emptyHint: '지식 베이스에서 Wiki를 사용 설정하면 페이지가 여기에 표시됩니다.',
+    noResults: '일치하는 페이지가 없습니다', noResultsHint: '다른 제목이나 본문 키워드를 입력해 보세요.', retry: '다시 시도'
+  },
   knowledgeList: {
     create: '지식베이스 생성',
+    openWikiLibrary: 'Wiki 페이지',
+    openDocumentLibrary: '문서 라이브러리',
     subtitle: '지식베이스를 관리하고 구성합니다. 문서형과 Q&A형 지식베이스를 지원합니다',
     sharedToOrgs: '{count} 스페이스에 공유됨',
     uninitializedBanner: '일부 지식베이스가 아직 초기화되지 않았습니다. 지식 문서를 추가하려면 먼저 설정에서 모델 정보를 구성해야 합니다',

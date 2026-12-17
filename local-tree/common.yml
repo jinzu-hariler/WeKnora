@@ -35,7 +35,10 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
   app:
-    image: weknora-tree/app:snapshot-1216
+    image: weknora-tree/app:main-documents
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.app
     env_file:
       - path: .private/app.env
         format: raw
@@ -53,7 +56,7 @@ services:
       DOCREADER_ADDR: docreader:50051
       DOCREADER_TRANSPORT: grpc
       DOCREADER_BUNDLED_TOKEN_FILE: /run/docreader-auth/token
-      AUTO_MIGRATE: "false"
+      AUTO_MIGRATE: "true"
       AUTO_RECOVER_DIRTY: "false"
       SERVER_PORT: "8080"
       GOMAXPROCS: "2"

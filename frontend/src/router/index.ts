@@ -116,6 +116,18 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "wiki",
+          name: "wikiLibrary",
+          component: () => import("../views/knowledge/WikiLibrary.vue"),
+          meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
+          path: "documents",
+          name: "documentLibrary",
+          component: () => import("../views/knowledge/DocumentLibrary.vue"),
+          meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
           path: "knowledge-bases/:kbId",
           name: "knowledgeBaseDetail",
           component: () => import("../views/knowledge/KnowledgeBase.vue"),

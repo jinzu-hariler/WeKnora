@@ -56,6 +56,8 @@ test/data/mswag.txt
 # 敏感文件
 .env
 .env.lite
+.env.local
+local-tree/.private/
 *.pem
 *.key
 *.crt

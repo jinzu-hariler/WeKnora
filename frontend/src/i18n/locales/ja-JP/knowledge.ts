@@ -713,8 +713,33 @@ export default {
       publish: '公開'
     }
   },
+  documentLibrary: {
+    title: 'ドキュメントライブラリ', subtitle: '原本と各バージョンを管理し、内容から旧版候補を検索します',
+    search: 'ドキュメントを検索', upload: 'ドキュメントをアップロード', versions: 'バージョン履歴', latest: '現在のバージョン',
+    empty: 'ドキュメントはまだありません', emptyHint: 'アップロードした原本は設定済みのストレージに保存されます。',
+    noResults: 'ドキュメントが見つかりません', candidateTitle: '旧版候補が見つかりました', candidateHint: '同じドキュメントか確認してください。新旧の両方を保存します。',
+    useCandidate: '新版として追加', createNew: '別のドキュメントとして作成', cancel: 'キャンセル', noCandidate: '一致する候補がありません',
+    uploadFailed: 'アップロードに失敗しました', candidateFailed: '候補を検索できませんでした', uploadSuccess: 'バージョンを保存しました',
+    parseFailed: '本文を抽出できませんでした。原本は保存されています。', fileName: 'ファイル名', fileSize: 'サイズ',
+    version: 'V{version}', download: '原本をダウンロード', close: '閉じる', matchedTerms: '語が一致',
+    restore: '復元', restoreConfirm: 'このバージョンから新しい現在版を作成しますか？', editTags: 'タグを編集',
+    saveTags: 'タグを保存', tagsHint: 'カンマ区切りでタグを入力', loadFailed: 'ライブラリを読み込めませんでした',
+    versionsFailed: '履歴を読み込めませんでした', tagsFailed: 'タグを保存できませんでした', downloadFailed: 'ダウンロードに失敗しました', restoreFailed: '復元に失敗しました',
+    linkKnowledgeBases: 'ナレッジベースをリンク', saveLinks: 'リンクを保存', synced: '同期済み', syncFailed: '同期失敗', syncing: '同期中',
+    noLinkedKnowledgeBases: 'リンクされたナレッジベースはありません', chooseKnowledgeBases: '同期先を選択', linksFailed: 'リンクを読み込めませんでした', linkFailed: 'リンクに失敗しました',
+    possibleConflicts: '矛盾する可能性のある規定', conflictHint: '関連する条項で数値が異なります。適用範囲や有効日が異なる場合もあるため、原文を確認してください。',
+    existingClause: '既存文書の規定', uploadedClause: 'アップロード文書の規定', uploadAnyway: '続行', conflictCheckFailed: '競合を確認できませんでした',
+    conflictReason: '関連条項の数値が異なります。適用範囲と有効日を確認してください。'
+  },
+  wikiLibrary: {
+    title: 'Wikiページ', subtitle: 'ナレッジベースをまたいで最近更新されたWikiを表示', search: 'Wikiを検索',
+    page: 'ページ', empty: 'Wikiページはまだありません', emptyHint: 'ナレッジベースでWikiを有効にすると、ページがここに表示されます。',
+    noResults: '一致するページがありません', noResultsHint: '別のタイトルや本文キーワードをお試しください。', retry: '再試行'
+  },
   knowledgeList: {
     create: 'ナレッジベースを作成',
+    openWikiLibrary: 'Wikiページ',
+    openDocumentLibrary: 'ドキュメントライブラリ',
     subtitle: 'ナレッジベースを管理・整理します。ドキュメント型とFAQ型のナレッジベースに対応しています',
     sharedToOrgs: '{count}件の共有スペースに共有中',
     uninitializedBanner: '一部のナレッジベースが初期化されていません。ドキュメントを追加する前に、設定でモデル情報を設定してください。',

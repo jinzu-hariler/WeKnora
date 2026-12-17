@@ -8,6 +8,38 @@ import (
 	"github.com/Tencent/WeKnora/internal/handler"
 )
 
+// Wiki content is authored through the agent tools and the document ingest
+// pipeline. Interactive clients may read pages and trigger those workflows,
+// but cannot write page or folder data directly.
+func denyManualWikiEdits() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "Wiki 页面只能由大模型和文档处理流程修改",
+			"code":    "wiki_agent_only",
+		})
+	}
+}
+
+// RegisterDocumentLibraryRoutes exposes the workspace-wide document library.
+// Originals and extracted text stay in configured tenant file storage;
+// relational rows keep version metadata, a term index, and KB sync state.
+func RegisterDocumentLibraryRoutes(r *gin.RouterGroup, h *handler.DocumentLibraryHandler, g *rbacGuards) {
+	group := g.apiKeyGroup(r.Group("/document-library"), apiKeyIngest(apiKeyFullAccess()))
+	read := group.With(apiKeyRetrieve(apiKeyFullAccess()))
+	read.GET("", g.Viewer(), h.List)
+	read.GET("/:id/versions", g.Viewer(), h.Versions)
+	read.GET("/:id/links", g.Viewer(), h.ListLinks)
+	read.GET("/:id/versions/:version/download", g.Viewer(), h.DownloadVersion)
+	read.POST("/candidates", g.Viewer(), h.Candidates)
+	read.POST("/conflicts", g.Viewer(), h.PossibleConflicts)
+	group.POST("", g.Contributor(), h.Upload)
+	group.POST("/:id/versions", g.Contributor(), h.Upload)
+	group.POST("/:id/versions/:version/restore", g.Contributor(), h.Restore)
+	group.PUT("/:id/tags", g.Contributor(), h.UpdateTags)
+	group.POST("/:id/links", g.Contributor(), h.AddLink)
+}
+
 // RegisterChunkerDebugRoutes wires the read-only chunker preview endpoint
 // used by the KB editor's debug panel. Stateless — uses no service deps.
 //
@@ -349,33 +381,30 @@ func RegisterKnowledgeTagRoutes(r *gin.RouterGroup, tagHandler *handler.TagHandl
 //
 // Wiki pages are KB content (wiki mode): reads are Viewer+ and gated by
 // KBAccessRead (own / org-shared / via shared agent), matching FAQ /
-// chunk / tag read routes. Content mutations (create/update/delete) and
-// maintenance actions (rebuild-links, auto-fix, change issue status)
-// honour per-KB ownership via OwnedWikiKBOrAdmin (PR 5, #1303): the URL
-// :kb_id resolves directly to the owning KB so a Contributor who owns
-// the KB can manage its wiki, while a non-owner Contributor gets 403.
+// chunk / tag read routes. Direct page and folder writes are disabled.
+// Maintenance actions still require per-KB write access and ownership or admin rights.
 func RegisterWikiPageRoutes(r *gin.RouterGroup, wikiHandler *handler.WikiPageHandler, g *rbacGuards) {
 	wiki := g.apiKeyGroup(r.Group("/knowledgebase/:kb_id/wiki"), apiKeyIngest(apiKeyFullAccess()))
 	wikiRead := wiki.With(apiKeyRetrieve(apiKeyFullAccess()))
 	{
 		// Page CRUD
 		wikiRead.GET("/pages", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.ListPages)
-		wiki.POST("/pages", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.CreatePage)
-		wiki.PUT("/move-page", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.MovePage)
+		wiki.POST("/pages", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.CreatePage)
+		wiki.PUT("/move-page", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.MovePage)
 		wikiRead.GET("/pages/*slug", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.GetPage)
-		wiki.PUT("/pages/*slug", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.UpdatePage)
-		wiki.DELETE("/pages/*slug", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.DeletePage)
+		wiki.PUT("/pages/*slug", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.UpdatePage)
+		wiki.DELETE("/pages/*slug", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.DeletePage)
 
 		// Revision history (slug is a catch-all like /pages; revert carries
 		// the slug in the body for the same reason move-page does)
 		wikiRead.GET("/revisions/*slug", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.ListRevisions)
-		wiki.POST("/revert", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.RevertPage)
+		wiki.POST("/revert", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.RevertPage)
 
 		// Folder tree (directory nodes)
 		wikiRead.GET("/folders", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.ListFolders)
-		wiki.POST("/folders", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.CreateFolder)
-		wiki.PUT("/folders/:folder_id", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.UpdateFolder)
-		wiki.DELETE("/folders/:folder_id", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.DeleteFolder)
+		wiki.POST("/folders", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.CreateFolder)
+		wiki.PUT("/folders/:folder_id", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.UpdateFolder)
+		wiki.DELETE("/folders/:folder_id", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), denyManualWikiEdits(), wikiHandler.DeleteFolder)
 
 		// Special pages
 		wikiRead.GET("/index", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.GetIndex)

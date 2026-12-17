@@ -1031,8 +1031,33 @@ export default {
       }
     }
   },
+  documentLibrary: {
+    title: '文件庫', subtitle: '集中管理原始檔案與版本，並依內容尋找可能的舊版',
+    search: '搜尋文件', upload: '上傳文件', versions: '版本紀錄', latest: '目前版本',
+    empty: '文件庫目前是空的', emptyHint: '上傳後，原始檔會保存在已設定的檔案儲存空間。',
+    noResults: '找不到文件', candidateTitle: '找到可能的舊版', candidateHint: '請確認是否為同一份文件。系統會保留新舊版本。',
+    useCandidate: '作為新版上傳', createNew: '建立為新文件', cancel: '取消', noCandidate: '沒有找到明顯相似的文件',
+    uploadFailed: '上傳失敗', candidateFailed: '無法搜尋候選文件', uploadSuccess: '版本已儲存',
+    parseFailed: '正文解析失敗，原始檔已保留。', fileName: '檔名', fileSize: '大小',
+    version: 'V{version}', download: '下載原始檔', close: '關閉', matchedTerms: '個關鍵詞命中',
+    restore: '還原', restoreConfirm: '將此版本複製為新的目前版本？', editTags: '編輯標籤',
+    saveTags: '儲存標籤', tagsHint: '輸入標籤，以逗號分隔', loadFailed: '文件庫載入失敗',
+    versionsFailed: '版本紀錄載入失敗', tagsFailed: '標籤儲存失敗', downloadFailed: '檔案下載失敗', restoreFailed: '版本還原失敗',
+    linkKnowledgeBases: '關聯知識庫', saveLinks: '儲存關聯', synced: '已同步', syncFailed: '同步失敗', syncing: '同步中',
+    noLinkedKnowledgeBases: '尚未關聯知識庫', chooseKnowledgeBases: '選擇要同步的知識庫', linksFailed: '知識庫關聯載入失敗', linkFailed: '知識庫關聯失敗',
+    possibleConflicts: '發現可能互相矛盾的規定', conflictHint: '系統找到主題和數值相近的條款。適用範圍或生效時間不同也可能合理，請比對原文。',
+    existingClause: '既有文件中的規定', uploadedClause: '新檔案中的規定', uploadAnyway: '繼續上傳', conflictCheckFailed: '暫時無法檢查衝突',
+    conflictReason: '相關條款的數值不同，請核對適用範圍和生效時間'
+  },
+  wikiLibrary: {
+    title: 'Wiki 頁面', subtitle: '跨知識庫查看最近更新的 Wiki 內容', search: '搜尋 Wiki',
+    page: '頁面', empty: '目前沒有 Wiki 頁面', emptyHint: '在知識庫啟用 Wiki 後，整理出的頁面會顯示在這裡。',
+    noResults: '找不到符合的頁面', noResultsHint: '試試其他標題或內文關鍵字。', retry: '重試'
+  },
   knowledgeList: {
     create: '新建知識庫',
+    openWikiLibrary: 'Wiki 頁面',
+    openDocumentLibrary: '文件庫',
     subtitle: '管理和組織您的知識庫，支援文件型和問答型知識庫',
     sharedToOrgs: '已共享給 {count} 個空間',
     uninitializedBanner: '部分知識庫尚未初始化，需要先在設定中設定模型資訊才能新增知識文件',
