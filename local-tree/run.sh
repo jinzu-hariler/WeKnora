@@ -9,7 +9,8 @@ for port in 9663 9666; do
 done
 if [[ -f backend-dev.yml && ! -f 9663.yml ]]; then compose+=(-f backend-dev.yml); fi
 case "$action" in
-    down|ps) "${compose[@]}" "$action"; exit ;;
+    down) "${compose[@]}" down --remove-orphans; exit ;;
+    ps) "${compose[@]}" ps; exit ;;
     up|prepare|config) ;;
     *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare]' >&2; exit 2 ;;
 esac
@@ -64,6 +65,8 @@ if [[ $action == up ]]; then
         if [[ -f $port.yml ]]; then
             curl --noproxy '*' -fsS --retry 30 --retry-delay 2 --retry-all-errors --max-time 15 \
                 "http://127.0.0.1:$port/api/v1/auth/config" -o /dev/null
+            curl --noproxy '*' -fsS --retry 4 --retry-delay 2 --retry-all-errors --max-time 45 \
+                "http://127.0.0.1:$port/login" -o /dev/null
             echo "http://127.0.0.1:$port/login"
         fi
     done
