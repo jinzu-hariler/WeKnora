@@ -81,4 +81,3 @@ volumes:
   files: {external: true, name: weknora-tree-files}
   auth: {external: true, name: weknora-tree-auth}
   cache: {name: weknora-tree-redis}
-

@@ -4,6 +4,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import shutil
 import tarfile
 
 backup = pathlib.Path(sys.argv[1])
@@ -25,7 +26,17 @@ def available():
     for name, digest in expected.items():
         found = subprocess.run(['docker', 'image', 'inspect', '-f', '{{.Id}}', name],
                                capture_output=True, text=True)
-        if found.returncode or digest not in found.stdout:
+        if found.returncode:
+            return False
+        image_id = found.stdout.strip()
+        if image_id == digest:
+            continue
+        # Docker with containerd reports manifest IDs instead of config IDs.
+        if not shutil.which('ctr'):
+            return False
+        manifest = subprocess.run(['ctr', '-n', 'moby', 'content', 'get', image_id],
+                                  capture_output=True)
+        if manifest.returncode or json.loads(manifest.stdout)['config']['digest'] != digest:
             return False
     return True
 
