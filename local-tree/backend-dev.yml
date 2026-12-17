@@ -1,0 +1,9 @@
+services:
+  app:
+    command: ["/opt/dev/tmp/weknora-dev-server"]
+    environment:
+      GIN_MODE: debug
+    volumes:
+      - devruntime:/opt/dev:ro
+volumes:
+  devruntime: {external: true, name: weknora-tree-devruntime}
