@@ -61,6 +61,7 @@ export function itemPhase(item: UploadItem): ItemPhase {
     // finalizing means the document is already searchable; summary / question /
     // graph enrichment keeps running in the background.
     case 'finalizing':
+    case 'draft': // Document library transfer finished, awaiting a manual release.
     case 'completed':
       return 'ready'
     case 'failed':

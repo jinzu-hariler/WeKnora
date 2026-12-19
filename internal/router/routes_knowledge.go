@@ -28,6 +28,13 @@ func RegisterDocumentLibraryRoutes(r *gin.RouterGroup, h *handler.DocumentLibrar
 	group := g.apiKeyGroup(r.Group("/document-library"), apiKeyIngest(apiKeyFullAccess()))
 	read := group.With(apiKeyRetrieve(apiKeyFullAccess()))
 	read.GET("", g.Viewer(), h.List)
+	const master = "/master/:id/files/:doc"
+	read.POST("/master/:id/statuses", g.Viewer(), g.KBAccessRead("id"), h.MasterStatuses)
+	group.POST("/master/:id/files", g.Contributor(), g.OwnedKBOrAdmin(), g.KBAccessWrite("id"), h.UploadMasterVersion)
+	read.GET(master+"/history", g.Viewer(), g.KBAccessRead("id"), h.MasterHistory)
+	read.GET(master+"/text", g.Viewer(), g.KBAccessRead("id"), h.MasterVersionText)
+	group.POST(master+"/versions", g.Contributor(), g.OwnedKBOrAdmin(), g.KBAccessWrite("id"), h.UploadMasterVersion)
+	group.POST(master+"/decisions", g.Contributor(), g.OwnedKBOrAdmin(), g.KBAccessWrite("id"), h.DecideMasterVersion)
 	read.GET("/:id/versions", g.Viewer(), h.Versions)
 	read.GET("/:id/links", g.Viewer(), h.ListLinks)
 	read.GET("/:id/versions/:version/download", g.Viewer(), h.DownloadVersion)

@@ -22,6 +22,7 @@ export interface UploadBatch {
   kbName: string
   /** Destination folder, '' for the knowledge base root. */
   targetFolder: string
+  masterDraft?: boolean
   tagIds?: string[]
   processConfig?: KnowledgeProcessOverrides
 }

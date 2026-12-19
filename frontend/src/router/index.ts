@@ -117,14 +117,12 @@ const router = createRouter({
         },
         {
           path: "wiki",
-          name: "wikiLibrary",
-          component: () => import("../views/knowledge/WikiLibrary.vue"),
-          meta: { requiresInit: true, requiresAuth: true }
+          redirect: { name: "knowledgeBaseList" }
         },
         {
           path: "documents",
           name: "documentLibrary",
-          component: () => import("../views/knowledge/DocumentLibrary.vue"),
+          component: () => import("../views/knowledge/MasterLibrary.vue"),
           meta: { requiresInit: true, requiresAuth: true }
         },
         {

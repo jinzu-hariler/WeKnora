@@ -71,6 +71,7 @@ const props = withDefaults(
     docTitle?: string
     /** Show a close control (secondary trace drawer). */
     showClose?: boolean
+    readOnly?: boolean
   }>(),
   {
     autoPoll: true,
@@ -510,6 +511,7 @@ async function copySpan(node: SpanNode) {
 }
 
 async function onRetry() {
+  if (props.readOnly) return
   if (!props.knowledgeId) return
   try {
     await reparseKnowledge(props.knowledgeId)
@@ -554,6 +556,7 @@ const canCancelParse = computed<boolean>(() => {
 })
 
 async function onCancelParseConfirm() {
+  if (props.readOnly) return
   if (cancelling.value) return
   const id = props.knowledgeId
   if (!id) return
@@ -1658,7 +1661,7 @@ const processConfigLines = computed<string[]>(() => {
                 <t-icon name="refresh" size="16px" />
               </button>
               <t-popconfirm
-                v-if="canCancelParse"
+                v-if="!readOnly && canCancelParse"
                 theme="warning"
                 :content="t('knowledgeBase.cancelParseConfirmBody', { title: props.docTitle || props.knowledgeId })"
                 :confirm-btn="{ content: t('knowledgeBase.cancelParse'), theme: 'danger' }"
@@ -1673,7 +1676,7 @@ const processConfigLines = computed<string[]>(() => {
                   <t-icon :name="cancelling ? 'loading' : 'close-circle'" size="15px" />
                 </button>
               </t-popconfirm>
-              <t-button v-if="showToolbarRetry" size="small" theme="danger" variant="outline" @click="onRetry">
+              <t-button v-if="!readOnly && showToolbarRetry" size="small" theme="danger" variant="outline" @click="onRetry">
                 <t-icon name="refresh" size="14px" />
                 <span style="margin-left: 4px">{{ t('knowledgeStages.retry') }}</span>
               </t-button>
@@ -1720,7 +1723,7 @@ const processConfigLines = computed<string[]>(() => {
               </div>
             </div>
             <t-popconfirm
-              v-if="canCancelParse"
+              v-if="!readOnly && canCancelParse"
               theme="warning"
               :content="t('knowledgeBase.cancelParseConfirmBody', { title: props.docTitle || props.knowledgeId })"
               :confirm-btn="{ content: t('knowledgeBase.cancelParse'), theme: 'danger' }"
@@ -1753,7 +1756,7 @@ const processConfigLines = computed<string[]>(() => {
               <AssistantActionButton :label="t('assistant.actions.diagnose')"
                 :query="t('assistant.prompts.documentFailure', { title: docTitle || knowledgeId, id: knowledgeId })"
                 :selection="{ field: errorHeadline, text: [data.last_error.error_code, data.last_error.error_message].filter(Boolean).join('\n') }" />
-              <button v-if="data.parse_status === 'failed'" type="button" class="kp-err-btn" @click="onRetry">
+              <button v-if="!readOnly && data.parse_status === 'failed'" type="button" class="kp-err-btn" @click="onRetry">
                 <t-icon name="refresh" size="14px" />
                 <span>{{ t('knowledgeStages.retry') }}</span>
               </button>

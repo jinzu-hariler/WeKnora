@@ -67,3 +67,18 @@ test('a new batch drops earlier batches that finished cleanly', async () => {
   assert.deepEqual(tasks.items.map(item => item.name), ['next'])
   assert.equal(tasks.batches.length, 1)
 })
+
+test('master uploads preserve folder and tags and finish as unapproved drafts', async () => {
+  const { calls, tasks, enqueue } = setup()
+  tasks.enqueue({ kbId: 'kb1', kbName: 'KB', masterDraft: true, tagIds: ['tag'], targetFolder: 'a',
+    uploads: [{ file: file('doc.md'), fileName: 'a/doc.md' }] })
+  assert.equal(calls[0].batch.masterDraft, true)
+  assert.equal(calls[0].payload.fileName, 'a/doc.md')
+  assert.deepEqual(calls[0].batch.tagIds, ['tag'])
+  calls[0].resolve({ success: true, data: { id: 'first', parse_status: 'draft' } })
+  await flush()
+  assert.equal(tasks.summary.value.stage, 'done')
+  assert.equal(tasks.items[0].parseStatus, 'draft')
+  enqueue('ordinary.md')
+  assert.equal(calls[1].batch.masterDraft, undefined)
+})

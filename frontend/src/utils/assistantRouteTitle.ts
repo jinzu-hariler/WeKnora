@@ -12,6 +12,7 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   knowledgeBaseList: 'menu.knowledgeBase',
   knowledgeBaseDetail: 'menu.knowledgeBase',
   home: 'menu.knowledgeBase',
+  documentLibrary: 'knowledgeList.openDocumentLibrary',
   artifactLibrary: 'menu.artifacts',
   agentList: 'menu.agents',
   automationList: 'menu.automations',

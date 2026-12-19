@@ -35,6 +35,7 @@ export interface EnqueueUploadsInput {
   kbId: string
   kbName: string
   targetFolder?: string
+  masterDraft?: boolean
   tagIds?: string[]
   processConfig?: KnowledgeProcessOverrides
   uploads: UploadPayload[]
@@ -89,6 +90,7 @@ export function createUploadTasks(deps: UploadTasksDeps) {
       kbName: input.kbName,
       targetFolder: input.targetFolder || '',
       tagIds: input.tagIds && input.tagIds.length > 0 ? [...input.tagIds] : undefined,
+      masterDraft: input.masterDraft,
       processConfig: input.processConfig,
     }, input.uploads)
     visible.value = true

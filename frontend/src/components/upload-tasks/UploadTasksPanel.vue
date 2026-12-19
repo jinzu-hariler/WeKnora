@@ -140,8 +140,10 @@ const overallPercent = computed(() => {
 
 const legend = computed(() => {
   const s = summary.value
+  const drafts = items.value.filter(item => item.transfer === 'uploaded' && item.parseStatus === 'draft').length
   return [
-    { key: 'ready', label: t('uploadTasks.legend.ready'), count: s.ready },
+    { key: 'ready', label: t('uploadTasks.legend.ready'), count: s.ready - drafts },
+    { key: 'draft', label: t('documentLibrary.revisions.pending'), count: drafts },
     { key: 'active', label: t('uploadTasks.legend.active'), count: s.uploading + s.parsing },
     { key: 'waiting', label: t('uploadTasks.legend.waiting'), count: s.waiting },
     { key: 'failed', label: t('uploadTasks.legend.failed'), count: s.failed },
@@ -177,6 +179,10 @@ const groups = computed(() => {
 const openItem = (item: UploadItem) => {
   const kbId = store.batchById.get(item.batchId)?.kbId
   if (!kbId || !item.knowledgeId) return
+  if (store.batchById.get(item.batchId)?.masterDraft) {
+    void router.push({ path: '/platform/documents', query: { revision: item.knowledgeId } })
+    return
+  }
   // Same knowledge base page: vue-router dedupes an identical navigation, so
   // ask the page to open the document directly (as the command palette does).
   if (route.params.kbId === kbId) {
@@ -556,6 +562,7 @@ onBeforeUnmount(() => {
     font-weight: 600;
   }
 
+  .is-draft i { background: var(--td-warning-color); }
   .is-ready i {
     background: var(--td-brand-color);
   }

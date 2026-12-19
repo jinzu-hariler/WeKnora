@@ -9,16 +9,6 @@
               {{ $t('knowledgeBase.title') }}
             </h2>
             <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }" style="--wails-draggable: no-drag">
-              <t-button variant="text" theme="default" size="small" class="header-action-btn"
-                @click="$router.push('/platform/wiki')">
-                <template #icon><t-icon name="book-open" size="16px" /></template>
-                {{ $t('knowledgeList.openWikiLibrary') }}
-              </t-button>
-              <t-button variant="text" theme="default" size="small" class="header-action-btn"
-                @click="$router.push('/platform/documents')">
-                <template #icon><t-icon name="file" size="16px" /></template>
-                {{ $t('knowledgeList.openDocumentLibrary') }}
-              </t-button>
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('knowledgeList.create')" placement="bottom">
