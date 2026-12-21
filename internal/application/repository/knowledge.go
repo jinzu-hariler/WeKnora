@@ -100,9 +100,12 @@ func (r *knowledgeRepository) CreateKnowledge(ctx context.Context, knowledge *ty
 func (r *knowledgeRepository) automationView(ctx context.Context) *gorm.DB {
 	db := r.db.WithContext(ctx)
 	if !types.IsAutomationRead(ctx) {
+		if masterversion.IsLibraryRead(ctx) {
+			return masterversion.PublishedLibrary(db)
+		}
 		return db
 	}
-	return masterversion.AutomationView(db, &types.Knowledge{}, os.Getenv("MASTER_KB_ID"), time.Now().UTC())
+	return masterversion.PublishedLibrary(masterversion.AutomationView(db, &types.Knowledge{}, os.Getenv("MASTER_KB_ID"), time.Now().UTC()))
 }
 
 func (r *knowledgeRepository) markTrash(ctx context.Context, rows []*types.Knowledge) error {
@@ -296,7 +299,7 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 	var knowledges []*types.Knowledge
 	var total int64
 
-	view := r.automationView(ctx)
+	view := r.automationView(masterversion.WithLibraryRead(ctx))
 	if filter.MasterLibrary {
 		view = masterversion.OutsideTrash(view)
 	}
@@ -1082,9 +1085,9 @@ func (r *knowledgeRepository) SearchKnowledge(
 	}
 
 	var results []KnowledgeWithKBName
-	source := r.db.WithContext(ctx).Table("knowledges")
-	if types.IsAutomationRead(ctx) {
-		source = r.automationView(ctx)
+	source := r.automationView(masterversion.WithLibraryRead(ctx))
+	if !types.IsAutomationRead(ctx) {
+		source = source.Table("knowledges")
 	}
 	query := source.Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
 		Joins("JOIN knowledge_bases ON knowledge_bases.id = knowledges.knowledge_base_id").
@@ -1209,9 +1212,9 @@ func (r *knowledgeRepository) SearchKnowledgeInScopes(
 	}
 	scopeCondition := "(knowledges.tenant_id, knowledges.knowledge_base_id) IN (" + strings.Join(placeholders, ",") + ")"
 
-	source := r.db.WithContext(ctx).Table("knowledges")
-	if types.IsAutomationRead(ctx) {
-		source = r.automationView(ctx)
+	source := r.automationView(masterversion.WithLibraryRead(ctx))
+	if !types.IsAutomationRead(ctx) {
+		source = source.Table("knowledges")
 	}
 	query := source.Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
 		Joins("JOIN knowledge_bases ON knowledge_bases.id = knowledges.knowledge_base_id AND knowledge_bases.tenant_id = knowledges.tenant_id").

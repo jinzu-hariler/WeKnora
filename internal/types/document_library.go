@@ -5,6 +5,7 @@ import "time"
 // DocumentLibraryDocument is the stable identity shared by a document's
 // immutable uploaded versions.
 type DocumentLibraryDocument struct {
+	BusinessMetadata string     `json:"-" gorm:"type:text;not null;default:'{}'"`
 	Routing          string     `json:"-" gorm:"not null;default:''"`
 	FolderPath       string     `json:"folder_path"`
 	RecycledAt       *time.Time `json:"recycled_at,omitempty"`
@@ -37,6 +38,7 @@ type DocumentLibraryVersion struct {
 	ContentHash string `json:"content_hash,omitempty" gorm:"size:64;not null;default:''"`
 	// Historical review fields remain in storage only. Mark new rows so older
 	// reporting tools do not count them as waiting for a decision.
+	ReviewNote     string     `json:"review_note,omitempty" gorm:"type:text;not null;default:''"`
 	ActivationMode string     `json:"-" gorm:"column:approval_status;size:16;not null;default:automatic"`
 	EffectiveAt    *time.Time `json:"effective_at,omitempty"`
 	FileHash       string     `json:"file_hash" gorm:"type:varchar(64);not null;default:'';index"`

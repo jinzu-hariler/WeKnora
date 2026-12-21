@@ -52,6 +52,7 @@ func RegisterDocumentLibraryRoutes(r *gin.RouterGroup, h *handler.DocumentLibrar
 	group.POST("/:id/versions", g.Contributor(), h.Upload)
 	group.POST("/:id/versions/:version/retry-sync", g.Admin(), h.RetryLibrarySync)
 	group.POST("/:id/versions/:version/restore", g.Contributor(), h.Restore)
+	group.PUT("/:id/business-metadata", g.Contributor(), h.UpdateBusinessMetadata)
 	group.PUT("/:id/tags", g.Contributor(), h.UpdateTags)
 	group.POST("/:id/links", g.Contributor(), h.AddLink)
 }

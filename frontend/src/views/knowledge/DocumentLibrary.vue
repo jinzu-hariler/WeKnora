@@ -116,6 +116,7 @@
           <time>{{ formatDate(version.created_at) }}</time>
           <div v-if="version.effective_at" class="audit">{{ a('activated') }} · {{ formatDate(version.effective_at) }}</div>
           <div v-if="version.parse_status === 'parse_failed'" class="audit">{{ t('documentLibrary.parseFailed') }}</div>
+          <t-alert v-if="version.review_note" theme="warning" style="white-space:pre-wrap;overflow-wrap:anywhere" :message="version.review_note"/>
           <div class="version-tools">
           <t-button v-if="!legacy" variant="text" size="small" @click="readVersion(activeDocumentId,version.version)">{{ t('documentLibrary.desk.preview') }}</t-button>
           <t-button variant="text" size="small" @click="downloadVersion(version)">
@@ -123,9 +124,9 @@
           </t-button>
           <t-button v-if="!legacy && version.version !== baseline" variant="text" size="small"
             @click="readVersion(activeDocumentId, Math.max(baseline,version.version), Math.min(baseline,version.version))">{{ t('documentLibrary.desk.compare') }}</t-button>
-          <t-popconfirm v-if="editable && directActivation && version.version !== activeVersion && version.parse_status === 'ready'" :content="a('restoreHint')"
+          <t-popconfirm v-if="editable && directActivation && (version.review_note ? canRetrySync && version.version === activeVersion : version.version !== activeVersion) && version.parse_status === 'ready'" :content="a('restoreHint')"
             @confirm="restoreVersion(version)">
-            <t-button variant="text" size="small"><t-icon name="rollback" /> {{ $t('documentLibrary.restore') }}</t-button>
+            <t-button variant="text" size="small"><t-icon name="rollback" /> {{ version.review_note ? t('documentLibrary.desk.publishReviewed') : t('documentLibrary.restore') }}</t-button>
           </t-popconfirm>
           </div>
         </div>
@@ -236,6 +237,7 @@ async function fetchRows(bin: boolean, request: number) {
 }
 
 const routing = ref<RoutingSettings>()
+let syncPolls = 0
 let poll: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
 onBeforeUnmount(() => { ++listRequest; clearTimeout(poll) })
@@ -265,8 +267,13 @@ async function loadDocuments(background = false) {
   } finally {
     if (request === listRequest) {
       loading.value = false
-      // Refresh only while an upload-triggered classification is in flight.
-      if (!loadFailed.value && documents.value.some(doc => doc.routing?.state === 'running')) {
+      // Poll only outstanding links. Don't keep refreshing an abandoned parse forever.
+      if (!background) syncPolls = 0
+      const pending = documents.value.some(d => d.business_metadata != null &&
+        Number(d.link_count) > Number(d.synced_count) + Number(d.failed_count))
+      if (!pending) syncPolls = 0
+      if (!loadFailed.value && (documents.value.some(doc => doc.routing?.state === 'running') ||
+        (pending && syncPolls++ < 40))) {
         poll = setTimeout(() => void loadDocuments(true), 3000)
       }
     }

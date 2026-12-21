@@ -28,6 +28,8 @@ export interface LibraryDocument {
   id: string
   title: string
   current_version: number
+  review_note?: string
+  business_metadata?: string
   revision?: number
   folder_path?: string
   recycled_at?: string
@@ -69,6 +71,7 @@ export interface LibraryConflict {
 }
 
 export interface LibraryVersion {
+  review_note?: string
   effective_at?: string
   id: string
   document_id: string
@@ -147,6 +150,10 @@ export function retryLibrarySync(id: string, version: number) {
 
 export async function restoreDocumentVersion(documentId: string, version: number) {
   return post<{ success: boolean; data: LibraryVersion; sync_failed?: boolean }>(`/api/v1/document-library/${documentId}/versions/${version}/restore`)
+}
+
+export function updateBusinessMetadata(doc: LibraryDocument, fields: Record<string, string>) {
+  return put(`/api/v1/document-library/${doc.id}/business-metadata`, { revision: doc.revision, fields })
 }
 
 export async function updateDocumentTags(documentId: string, tags: string[]) {

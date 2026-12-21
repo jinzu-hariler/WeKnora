@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"github.com/Tencent/WeKnora/internal/masterversion"
 	"os"
 	"slices"
 
@@ -45,7 +46,7 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 
 	// Batch fetch knowledge data (include shared KB so cross-tenant retrieval works)
 	logger.Infof(ctx, "Fetching knowledge data for %d IDs", len(knowledgeIDs))
-	readCtx := ctx
+	readCtx := masterversion.WithLibraryRead(ctx)
 	if os.Getenv("MASTER_TARGET_KB_IDS") != "" {
 		readCtx = types.WithAutomationRead(ctx)
 	}

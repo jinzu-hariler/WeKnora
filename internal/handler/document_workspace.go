@@ -51,8 +51,7 @@ type libraryChange struct {
 	} `json:"items" binding:"required,min=1,max=200,dive"`
 }
 
-// Keep the document independent from the knowledge copies. A purge removes
-// only this document's immutable objects and link records, never a KB row.
+// Recycling atomically removes managed copies from PublishedLibrary.
 func (h *DocumentLibraryHandler) ManageLibrary(c *gin.Context) {
 	tenant := documentLibraryTenant(c)
 	ctx := c.Request.Context()
@@ -127,6 +126,10 @@ func (h *DocumentLibraryHandler) ManageLibrary(c *gin.Context) {
 	}
 	if req.Action == "purge" {
 		for _, id := range ids {
+			if err := h.purgeLinkedCopies(c, db, tenant, id); err != nil {
+				revisionError(c, 500, "关联副本清理未完成，请重试永久删除")
+				return
+			}
 			if err := h.purgeLibraryObjects(c, db, tenant, id); err != nil {
 				revisionError(c, 500, "部分原件清理未完成，请刷新后重试永久删除")
 				return

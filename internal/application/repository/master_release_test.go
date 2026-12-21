@@ -24,13 +24,38 @@ func TestMasterReleaseAccess(t *testing.T) {
 	must(err)
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	must(db.AutoMigrate(&types.Knowledge{}, &masterversion.Revision{}, &masterversion.Decision{}))
+	must(db.AutoMigrate(&types.Knowledge{}, &masterversion.Revision{}, &masterversion.Decision{}, &types.DocumentLibraryDocument{}, &types.DocumentLibraryLink{}))
 	must(db.Exec("CREATE TABLE knowledge_bases(id text,tenant_id integer,name text,type text)").Error)
 	must(db.Exec("INSERT INTO knowledge_bases VALUES ('kb',1,'总库','document')").Error)
 	t.Setenv("MASTER_KB_ID", "kb")
 	r := NewKnowledgeRepository(db)
 	user := context.Background()
 	auto := types.WithAutomationRead(user)
+	must(db.Create(&types.DocumentLibraryDocument{ID: "d", TenantID: 1, EffectiveVersion: 1, CurrentVersion: 1}).Error)
+	must(db.Create(&types.DocumentLibraryLink{ID: "link", TenantID: 1, DocumentID: "d", KnowledgeID: "managed", KnowledgeBaseID: "target", SyncedVersion: 1, SyncStatus: "synced"}).Error)
+	must(r.CreateKnowledge(user, &types.Knowledge{ID: "managed", TenantID: 1, KnowledgeBaseID: "target", Type: "file", EnableStatus: "enabled", ParseStatus: "completed", Metadata: types.JSON(`{"document_library_id":"d","document_library_version":"1"}`)}))
+	checkManaged := func(want int) {
+		t.Helper()
+		for _, ctx := range []context.Context{auto, masterversion.WithLibraryRead(user)} {
+			found, e := r.GetKnowledgeBatch(ctx, 1, []string{"managed"})
+			must(e)
+			if len(found) != want {
+				t.Fatalf("managed batch got %d, want %d", len(found), want)
+			}
+			shared, e := r.GetKnowledgeBatchByIDOnly(ctx, []string{"managed"})
+			must(e)
+			if len(shared) != want {
+				t.Fatalf("shared batch got %d, want %d", len(shared), want)
+			}
+		}
+	}
+	checkManaged(1)
+	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("recycled_at", time.Now()).Error)
+	checkManaged(0)
+	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("recycled_at", nil).Error)
+	checkManaged(1)
+	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("effective_version", 2).Error)
+	checkManaged(0)
 	start := time.Now().UTC().Add(-time.Hour)
 	scope := masterversion.Scope{TenantID: 1, KBID: "kb", FamilyID: "one"}
 	for i, id := range []string{"one", "two"} {

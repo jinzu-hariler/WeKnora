@@ -169,6 +169,7 @@
           <div class="paper"><DocumentFileIcon :file-name="focus.file_name"/></div>
         </div>
         <h3 class="title">{{ focus.title }}</h3>
+        <t-alert v-if="focus.review_note" theme="warning" :message="w('reviewHold')" @click="emit('history',focus)" />
         <div class="meta"><b>V{{ focus.current_version }}</b>{{ formatFileSize(focus.file_size) }}<span class="status" :class="{warn:problem(focus)}"><i/>{{ status(focus) }}</span></div>
         <div v-if="!bin" class="quick">
           <t-button variant="outline" @click="run(focus,'download')"><t-icon name="download"/>{{ t('documentLibrary.download') }}</t-button>
@@ -184,6 +185,9 @@
           <dt>{{ w('folders') }}</dt><dd>/{{ focus.folder_path }}</dd>
           <dt>{{ bin?t('documentLibrary.bin.time'):w('updated') }}</dt><dd>{{ date(timestamp(focus)) }}</dd>
           <template v-if="bin"><dt>{{ t('documentLibrary.bin.actor') }}</dt><dd>{{ focus.deleted_by || '—' }}</dd></template>
+          <template v-for="(value,key) in metadata(focus)" :key="key">
+            <dt :title="key">{{ key }}</dt><dd>{{ value }}</dd>
+          </template>
           <dt>{{ w('tags') }}</dt><dd>{{ tagsFor(focus).join(' · ') || '—' }}</dd>
           <template v-if="!legacy"><dt>{{ w('links') }}</dt><dd>{{ w('sync',{ n:focus.synced_count || 0,total:focus.link_count || 0 }) }}</dd></template>
         </dl>
@@ -191,6 +195,7 @@
           <template v-if="!bin">
             <button @click="run(focus,'history')"><t-icon name="history"/>{{ t('documentLibrary.versions') }}</button>
             <button v-if="!legacy" @click="emit('read',focus)"><t-icon name="browse"/>{{ w('preview') }}</button>
+            <button v-if="editable && focus.business_metadata != null" @click="editFields(focus)"><t-icon name="edit"/>{{ w('business') }}</button>
             <button v-if="editable" @click="emit('tags',focus)"><t-icon name="tag"/>{{ t('documentLibrary.editTags') }}</button>
             <button v-if="editable" @click="emit('links',focus)"><t-icon name="link"/>{{ t('documentLibrary.linkKnowledgeBases') }}</button>
             <button v-if="canManage" @click="ask('move',[focus])"><t-icon name="folder"/>{{ w('move') }}</button>
@@ -219,6 +224,17 @@
         <t-button :theme="action==='purge'||action==='trash'?'danger':'primary'" :loading="saving" :disabled="action==='purge' && confirmation!=='DELETE'" @click="apply">{{ actionLabel }}</t-button>
       </footer>
     </t-dialog>
+    <t-dialog v-if="editing" :visible="!!editing" :header="w('business')" :confirm-btn="{ loading: submitting, disabled: invalid }" @confirm="submitFields" @close="editing = undefined">
+      <p>{{ editing.title }}</p>
+      <p>{{ w('fieldHint') }}</p>
+      <div v-for="(field,i) in fields" :key="i" style="display:flex;gap:8px;margin:12px 0">
+        <t-input v-model="field.key" :placeholder="w('fieldName')" style="width:36%" />
+        <t-input v-model="field.value" :placeholder="w('fieldValue')" style="flex:1"/>
+        <t-button variant="text" :aria-label="w('removeField')" @click="fields.splice(i,1)"><t-icon name="delete"/></t-button>
+      </div>
+      <t-button variant="outline" :disabled="fields.length>=20" @click="fields.push({key:'',value:''})">＋ {{ w('addField') }}</t-button>
+      <p v-if="invalid" role="alert">{{ w('invalidField') }}</p>
+    </t-dialog>
   </div>
 </template>
 
@@ -226,7 +242,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { downloadDocumentVersion, manageLibrary, type LibraryDocument as Doc, type LibraryAction } from '@/api/document-library'
+import { updateBusinessMetadata, downloadDocumentVersion, manageLibrary, type LibraryDocument as Doc, type LibraryAction } from '@/api/document-library'
 import { formatFileSize } from '@/utils/files'
 import { csv, extension, folderTree, tagsFor } from '../documentWorkspace'
 import DocumentRouting from './DocumentRouting.vue'
@@ -242,6 +258,37 @@ const emit = defineEmits<{ routed: []; visible: [Doc[]]; refresh: []; pick: []; 
 const { t } = useI18n()
 const w = (key:string, data:Record<string,string|number>={}) => t('documentLibrary.desk.' + key, data)
 const r = (key:string) => t('documentLibrary.routing.' + key)
+const editing = ref<Doc>()
+watch(() => props.storageKey, () => { editing.value = undefined })
+const submitting = ref(false)
+const fields = ref<{key:string;value:string}[]>([])
+function metadata(doc: Doc): Record<string,string> {
+  return JSON.parse(doc.business_metadata || '{}')
+}
+function editFields(doc: Doc) {
+  fields.value = Object.entries(metadata(doc)).map(([key,value]) => ({key,value}))
+  if (!fields.value.length) fields.value.push({key:'',value:''})
+  editing.value = doc
+}
+const bytes = new TextEncoder()
+const invalid = computed(() => {
+  const keys = fields.value.map(f => f.key.trim())
+  return new Set(keys).size !== keys.length || fields.value.some(({key,value}) =>
+    !key.trim() || !value.trim() || bytes.encode(key.trim()).length > 64 || bytes.encode(value.trim()).length > 1000)
+})
+async function submitFields() {
+  if (!props.editable || invalid.value || !editing.value || submitting.value) return
+  submitting.value = true
+  try {
+    await updateBusinessMetadata(editing.value, Object.fromEntries(fields.value.map(f => [f.key.trim(),f.value.trim()])))
+    editing.value = undefined
+    emit('refresh')
+  } catch (error:any) {
+    MessagePlugin.error(error?.message || t('documentLibrary.tagsFailed'))
+  } finally {
+    submitting.value = false
+  }
+}
 const routerPanel = ref<InstanceType<typeof DocumentRouting>>()
 const enabled = computed(() => props.editable && !!props.routing?.mode && props.routing.mode !== 'manual')
 const reviewCount = computed(() => enabled.value ? props.docs.filter(d => needsReview(d,props.routing!)).length : 0)
@@ -287,11 +334,11 @@ const layout = preference('layout','list')
 const starred = preference<string[]>('stars',[])
 const pinned = preference<string[]>('pins',[])
 const recent = preference<string[]>('recent',[])
-const problem = (d:Doc)=>d.parse_status==='parse_failed' || Number(d.failed_count)>0
+const problem = (d:Doc)=>!!d.review_note || d.parse_status==='parse_failed' || Number(d.failed_count)>0
 const activation = (key:string)=>t('documentLibrary.activation.'+key)
 const status = (d:Doc)=> !bin.value && d.effective_version && d.effective_version===d.current_version && !problem(d)
   ? activation('effective')
-  : w(d.purging?'purging':bin.value?'recycled':d.parse_status==='parse_failed'?'failed':Number(d.failed_count)>0?'syncFailed':d.parse_status==='ready'?'ready':'processing')
+  : w(d.purging?'purging':bin.value?'recycled':d.review_note?'reviewHold':d.parse_status==='parse_failed'?'failed':Number(d.failed_count)>0?'syncFailed':d.parse_status==='ready'?'ready':'processing')
 const groups = computed(()=>[
   ['all','folder-open',props.docs.length],
   ['recent','time',props.docs.filter(d=>recent.value.includes(d.id)).length],
@@ -332,7 +379,7 @@ const filtered = computed(()=>{
     if (folder.value && d.folder_path!==folder.value && !d.folder_path?.startsWith(folder.value+'/')) return false
     if (kind.value && kind.value!==extension(d)) return false
     if (tag.value && !tagsFor(d).includes(tag.value)) return false
-    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,...tagsFor(d)].some(v=>v?.toLowerCase().includes(term))
+    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,...tagsFor(d),...Object.entries(metadata(d)).flat()].some(v=>v?.toLowerCase().includes(term))
   }).sort((a,b)=>{
     if (!bin.value) {
       const pin = Number(pinned.value.includes(b.id))-Number(pinned.value.includes(a.id))
