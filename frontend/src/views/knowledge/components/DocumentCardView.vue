@@ -12,6 +12,7 @@ import { shownStall } from '@/utils/knowledgeProcessingStall';
 import type { FolderEntry } from '../folderTree';
 
 interface KnowledgeCard {
+  master_trashed?: boolean;
   id: string;
   knowledge_base_id?: string;
   parse_status: string;
@@ -381,6 +382,7 @@ const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | '
             <DocumentFileIcon :source-type="item.type"
               :file-name="item.file_type ? `document.${item.file_type.toLowerCase()}` : (item.original_file_name || item.file_name || '')" />
           </div>
+          <t-tag v-if="item.master_trashed" size="small" theme="warning" variant="light" style="flex-shrink:0">{{ t('documentLibrary.bin.badge') }}</t-tag>
           <button type="button" class="card-content-title" :title="item.file_name"
             @click.stop="onCardClick(item)">{{ item.file_name }}</button>
           <div v-if="(canEdit || canDownload) && batchMode" class="card-nav-check" @click.stop>

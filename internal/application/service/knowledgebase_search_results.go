@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -44,7 +45,11 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 
 	// Batch fetch knowledge data (include shared KB so cross-tenant retrieval works)
 	logger.Infof(ctx, "Fetching knowledge data for %d IDs", len(knowledgeIDs))
-	knowledgeMap, err := s.fetchKnowledgeDataWithShared(ctx, tenantID, knowledgeIDs)
+	readCtx := ctx
+	if os.Getenv("MASTER_TARGET_KB_IDS") != "" {
+		readCtx = types.WithAutomationRead(ctx)
+	}
+	knowledgeMap, err := s.fetchKnowledgeDataWithShared(readCtx, tenantID, knowledgeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +60,7 @@ func (s *knowledgeBaseService) processSearchResultsAtRevisions(
 	chunkIDs := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
 		knowledge := knowledgeMap[chunk.KnowledgeID]
-		if knowledge == nil || knowledge.ParseStatus == types.ParseStatusCancelled {
+		if knowledge == nil || knowledge.MasterTrashed || knowledge.ParseStatus == types.ParseStatusCancelled {
 			continue
 		}
 		candidates = append(candidates, chunk)

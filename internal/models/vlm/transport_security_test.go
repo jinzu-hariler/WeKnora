@@ -24,3 +24,19 @@ func TestRemoteAPIVLMRejectsInternalBaseURL(t *testing.T) {
 		t.Fatalf("NewRemoteAPIVLM returned nil error for blocked internal BaseURL")
 	}
 }
+
+func TestRemoteAPIVLMLocalRelay(t *testing.T) {
+	t.Setenv("LOCAL_CHAT_RELAY_ORIGIN", "192.0.2.2:8686")
+	withVLMSSRFWhitelist(t, "model-relay")
+	cfg := &Config{BaseURL: "http://192.0.2.2:8686/v1", ModelName: "vision", Provider: "generic"}
+	if _, err := NewRemoteAPIVLM(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BaseURL != "http://192.0.2.2:8686/v1" {
+		t.Fatal("stored URL changed")
+	}
+	cfg.BaseURL = "http://192.0.2.2:8687/v1"
+	if _, err := NewRemoteAPIVLM(cfg); err == nil {
+		t.Fatal("unconfigured port accepted")
+	}
+}

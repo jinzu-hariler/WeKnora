@@ -71,7 +71,7 @@ func (h *History) Resolve(now time.Time) {
 		}
 		// A cancellation supersedes the scheduled event, even if V1
 		// has never been released. It cannot itself release a version.
-		if d.Action == "cancel" {
+		if d.Action == "cancel" || d.Action == "trash" || d.Action == "purge" || d.Action == "restore" {
 			continue
 		}
 		if d.EffectiveAt.After(now) {
@@ -84,6 +84,14 @@ func (h *History) Resolve(now time.Time) {
 }
 
 func Load(db *gorm.DB, tenant uint64, kb, id string, lock bool) (History, error) {
+	h, err := loadHistory(db, tenant, kb, id, lock)
+	if err == nil && h.trashed() {
+		return History{}, ErrConflict
+	}
+	return h, err
+}
+
+func loadHistory(db *gorm.DB, tenant uint64, kb, id string, lock bool) (History, error) {
 	h := History{Scope: Scope{tenant, kb, id}}
 	var rev Revision
 	q := db.Where("tenant_id=? AND kb_id=? AND knowledge_id=?", tenant, kb, id).Limit(1).Find(&rev)

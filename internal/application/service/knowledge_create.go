@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -776,7 +777,18 @@ func (s *knowledgeService) CreateKnowledgeFromManual(ctx context.Context,
 		return nil, werrors.NewBadRequestError("请求内容不能为空")
 	}
 
-	cleanContent := secutils.CleanMarkdown(payload.Content)
+	content := payload.Content
+	var releaseID string
+	if types.IsAutomationRead(ctx) && masterTarget(kbID) {
+		first, body, ok := strings.Cut(content, "\n")
+		raw, prefix := strings.CutPrefix(strings.TrimSpace(first), "来源版本ID：")
+		id, err := uuid.Parse(raw)
+		if !ok || !prefix || err != nil || id.String() != raw || payload.Status != "publish" {
+			return nil, werrors.NewBadRequestError("专题库发布必须提供生效的来源版本 ID")
+		}
+		releaseID, content = raw, body
+	}
+	cleanContent := secutils.CleanMarkdown(content)
 	if strings.TrimSpace(cleanContent) == "" {
 		return nil, werrors.NewValidationError("内容不能为空")
 	}
@@ -849,7 +861,17 @@ func (s *knowledgeService) CreateKnowledgeFromManual(ctx context.Context,
 		}
 	}
 
+	if releaseID != "" {
+		knowledge.Source = "master-release:" + releaseID
+		knowledge.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("master/%d/%s/%s", tenantID, kbID, releaseID))).String()
+	}
 	if err := s.repo.CreateKnowledge(ctx, knowledge); err != nil {
+		if releaseID != "" {
+			existing, readErr := s.repo.GetKnowledgeByID(ctx, tenantID, knowledge.ID)
+			if readErr == nil && existing != nil && existing.Source == knowledge.Source && existing.KnowledgeBaseID == kbID {
+				return existing, nil
+			}
+		}
 		logger.Errorf(ctx, "Failed to create manual knowledge record: %v", err)
 		return nil, err
 	}
@@ -1538,4 +1560,13 @@ func (s *knowledgeService) triggerManualProcessing(ctx context.Context,
 		}
 	}()
 	return nil
+}
+
+func masterTarget(id string) bool {
+	for _, target := range strings.Split(os.Getenv("MASTER_TARGET_KB_IDS"), ",") {
+		if id != "" && id == strings.TrimSpace(target) {
+			return true
+		}
+	}
+	return false
 }

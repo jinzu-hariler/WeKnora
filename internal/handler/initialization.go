@@ -749,7 +749,7 @@ func (h *InitializationHandler) validateInitializationConfigs(ctx context.Contex
 		label string
 		url   string
 	}{
-		{"LLM BaseURL", req.LLM.BaseURL},
+		{"LLM BaseURL", chat.LocalRelayURL(req.LLM.BaseURL)},
 		{"Embedding BaseURL", req.Embedding.BaseURL},
 		{"Rerank BaseURL", req.Rerank.BaseURL},
 	}
@@ -757,7 +757,7 @@ func (h *InitializationHandler) validateInitializationConfigs(ctx context.Contex
 		urlsToCheck = append(urlsToCheck, struct {
 			label string
 			url   string
-		}{"VLM BaseURL", req.Multimodal.VLM.BaseURL})
+		}{"VLM BaseURL", chat.LocalRelayURL(req.Multimodal.VLM.BaseURL)})
 	}
 	for _, u := range urlsToCheck {
 		if u.url != "" {
@@ -2116,7 +2116,7 @@ func (h *InitializationHandler) CheckRemoteModel(c *gin.Context) {
 	}
 
 	if !usesOllama {
-		if err := utils.ValidateURLForSSRF(req.BaseURL); err != nil {
+		if err := utils.ValidateURLForSSRF(chat.LocalRelayURL(req.BaseURL)); err != nil {
 			logger.Warnf(ctx, "SSRF validation failed for remote model BaseURL: %v", err)
 			_ = c.Error(errors.NewBadRequestError(utils.FormatSSRFError("Base URL", req.BaseURL, err)))
 			return
@@ -2592,7 +2592,7 @@ func (h *InitializationHandler) TestMultimodalFunction(c *gin.Context) {
 	}
 
 	// SSRF validation for VLM BaseURL
-	if err := utils.ValidateURLForSSRF(req.VLMBaseURL); err != nil {
+	if err := utils.ValidateURLForSSRF(chat.LocalRelayURL(req.VLMBaseURL)); err != nil {
 		logger.Warnf(ctx, "SSRF validation failed for VLM BaseURL: %v", err)
 		c.Error(errors.NewBadRequestError(utils.FormatSSRFError("VLM Base URL", req.VLMBaseURL, err)))
 		return

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/access"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/masterversion"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -128,6 +129,9 @@ func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string
 				continue
 			}
 			return nil, apperrors.NewNotFoundError("knowledge not found")
+		}
+		if row.MasterTrashed && !masterversion.IsPurge(ctx, id, row.KnowledgeBaseID) {
+			return nil, apperrors.NewForbiddenError("已回收文档只能由管理员在回收站永久删除")
 		}
 		if isCleanup && cleanup.bindings[id] != row.KnowledgeBaseID {
 			return nil, apperrors.NewForbiddenError("cleanup resource binding changed")

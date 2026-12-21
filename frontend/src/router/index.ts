@@ -122,7 +122,7 @@ const router = createRouter({
         {
           path: "documents",
           name: "documentLibrary",
-          component: () => import("../views/knowledge/MasterLibrary.vue"),
+          component: () => import("../views/knowledge/DocumentLibrary.vue"),
           meta: { requiresInit: true, requiresAuth: true }
         },
         {

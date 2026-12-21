@@ -3,8 +3,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -29,6 +29,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const maxDocumentLibraryUploadSize = 100 << 20
@@ -46,6 +47,8 @@ type documentRuleConflict struct {
 }
 
 type DocumentLibraryHandler struct {
+	models           interfaces.ModelService
+	routingSlots     chan struct{}
 	cfg              *config.Config
 	db               *gorm.DB
 	fileService      interfaces.FileService
@@ -65,8 +68,10 @@ func NewDocumentLibraryHandler(
 	documentReader interfaces.DocumentReader,
 	kbService interfaces.KnowledgeBaseService,
 	knowledgeService interfaces.KnowledgeService,
+	models interfaces.ModelService,
 ) *DocumentLibraryHandler {
 	return &DocumentLibraryHandler{
+		models: models, routingSlots: make(chan struct{}, 2),
 		cfg: cfg, db: db, fileService: fileService, tenantService: tenantService,
 		storageResolver: storageResolver, documentReader: documentReader,
 		kbService: kbService, knowledgeService: knowledgeService,
@@ -74,13 +79,15 @@ func NewDocumentLibraryHandler(
 }
 
 type documentLibraryCandidate struct {
-	DocumentID    string `json:"document_id"`
-	Title         string `json:"title"`
-	Version       int    `json:"version"`
-	FileName      string `json:"file_name"`
-	MatchedTerms  int    `json:"matched_terms"`
-	MatchPercent  int    `json:"match_percent"`
-	ExtractedText string `json:"excerpt,omitempty"`
+	Kind           string `json:"kind"`
+	MatchedVersion int    `json:"matched_version"`
+	DocumentID     string `json:"document_id"`
+	Title          string `json:"title"`
+	Version        int    `json:"version"`
+	FileName       string `json:"file_name"`
+	MatchedTerms   int    `json:"matched_terms"`
+	MatchPercent   int    `json:"match_percent"`
+	ExtractedText  string `json:"excerpt,omitempty"`
 }
 
 func documentLibraryTenant(c *gin.Context) uint64 {
@@ -128,19 +135,66 @@ func (h *DocumentLibraryHandler) List(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	query := strings.TrimSpace(c.Query("query"))
 	dbQuery := h.db.WithContext(c.Request.Context()).Table("document_library_documents AS d").
-		Select("d.id, d.tenant_id, d.title, d.current_version, d.tags, d.created_by, d.created_at, d.updated_at, v.file_name, v.file_type, v.file_size, v.file_hash, v.parse_status, v.created_at AS version_created_at").
-		Joins("LEFT JOIN document_library_versions AS v ON v.document_id = d.id AND v.version = d.current_version").
+		Select(`d.id, d.tenant_id, d.title, d.routing, d.effective_version, d.folder_path, d.recycled_at, d.purging, d.revision,
+ (SELECT username FROM users WHERE id=d.recycled_by) AS deleted_by,
+ (SELECT COUNT(*) FROM document_library_links l WHERE l.document_id=d.id AND l.tenant_id=d.tenant_id) AS link_count,
+ (SELECT COUNT(*) FROM document_library_links l WHERE l.document_id=d.id AND l.tenant_id=d.tenant_id AND (l.sync_status='failed' OR (d.effective_version>0 AND l.synced_version<>d.effective_version AND l.pending_version<>d.effective_version))) AS failed_count,
+ (SELECT COUNT(*) FROM document_library_links l WHERE l.document_id=d.id AND l.tenant_id=d.tenant_id AND l.synced_version=d.effective_version AND d.effective_version>0 AND l.sync_status='synced') AS synced_count, d.current_version, d.tags, d.created_by, d.created_at, d.updated_at, v.file_name, v.file_type, v.file_size, v.file_hash, v.parse_status, v.created_at AS version_created_at`).
+		Joins("LEFT JOIN document_library_versions AS v ON v.document_id = d.id AND v.tenant_id = d.tenant_id AND v.version = d.current_version").
 		Where("d.tenant_id = ?", tenantID)
+	if c.Query("view") == "trash" {
+		if !libraryEditor(c) {
+			revisionError(c, 403, "无权访问回收站")
+			return
+		}
+		dbQuery = dbQuery.Where("d.recycled_at IS NOT NULL")
+	} else {
+		dbQuery = dbQuery.Where("d.recycled_at IS NULL")
+	}
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	if offset < 0 {
+		offset = 0
+	}
 	if query != "" {
 		like := "%" + strings.ReplaceAll(strings.ReplaceAll(query, "%", "\\%"), "_", "\\_") + "%"
 		dbQuery = dbQuery.Where("d.title LIKE ? OR v.file_name LIKE ? OR CAST(d.tags AS TEXT) LIKE ?", like, like, like)
 	}
 	var rows []map[string]any
-	if err := dbQuery.Order("d.updated_at DESC").Limit(500).Find(&rows).Error; err != nil {
+	if err := dbQuery.Order("d.updated_at DESC,d.id").Offset(offset).Limit(501).Find(&rows).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "文档列表读取失败"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": rows})
+	more := len(rows) > 500
+	if more {
+		rows = rows[:500]
+	}
+	if len(rows) > 0 && c.Query("view") != "trash" {
+		// Fetch names once per page without running the per-document sync refresh.
+		ids := make([]any, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row["id"])
+		}
+		var links []struct{ DocumentID, KnowledgeBaseID, Name string }
+		err := h.db.WithContext(c.Request.Context()).Table("document_library_links AS l").
+			Select("l.document_id, l.knowledge_base_id, kb.name").
+			Joins("JOIN knowledge_bases kb ON kb.id=l.knowledge_base_id AND kb.tenant_id=l.tenant_id AND kb.deleted_at IS NULL").
+			Where("l.tenant_id = ? AND l.document_id IN ?", tenantID, ids).
+			Order("l.created_at, l.id").Scan(&links).Error
+		if err == nil {
+			linked := make(map[string][]string)
+			names := make(map[string][]string)
+			for _, link := range links {
+				linked[link.DocumentID] = append(linked[link.DocumentID], link.KnowledgeBaseID)
+				names[link.DocumentID] = append(names[link.DocumentID], link.Name)
+			}
+			for _, row := range rows {
+				row["link_ids"] = append([]string{}, linked[fmt.Sprint(row["id"])]...)
+				row["link_names"] = append([]string{}, names[fmt.Sprint(row["id"])]...)
+			}
+		}
+	}
+	settings := h.listRouting(c, rows)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": rows, "routing": settings, "has_more": more, "workspace": true, "direct_activation": true, "can_purge": canPurge(c.Request.Context(), tenantID), "can_manage": libraryEditor(c)})
 }
 
 // Candidates parses a pending upload and retrieves likely previous documents
@@ -161,53 +215,30 @@ func (h *DocumentLibraryHandler) Candidates(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "文件读取失败或文件过大"})
 		return
 	}
-	parsed, _ := h.readDocument(c, header.Filename, body)
-	terms := documentLibraryTerms(parsed)
-	if len(terms) == 0 {
-		c.JSON(http.StatusOK, gin.H{"success": true, "data": []documentLibraryCandidate{}, "possible_conflicts": []documentRuleConflict{}})
-		return
-	}
-	type matchRow struct {
-		DocumentID   string
-		Title        string
-		Version      int
-		FileName     string
-		MatchedTerms int
-	}
-	var rows []matchRow
-	tenantID := documentLibraryTenant(c)
-	query := h.db.WithContext(c.Request.Context()).Table("document_library_terms AS t").
-		Select("d.id AS document_id, d.title, d.current_version AS version, v.file_name, COUNT(DISTINCT t.term) AS matched_terms").
-		Joins("JOIN document_library_documents AS d ON d.id = t.document_id AND d.tenant_id = t.tenant_id").
-		Joins("JOIN document_library_versions AS v ON v.document_id = d.id AND v.version = d.current_version").
-		Where("t.tenant_id = ? AND t.version = d.current_version AND t.term IN ?", tenantID, terms).
-		Group("d.id, d.title, d.current_version, v.file_name").
-		Order("matched_terms DESC").Limit(20)
-	if err := query.Find(&rows).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "候选文档检索失败"})
-		return
-	}
-	results := make([]documentLibraryCandidate, 0, len(rows))
-	possibleConflicts := make([]documentRuleConflict, 0)
-	for _, row := range rows {
-		var version types.DocumentLibraryVersion
-		_ = h.db.WithContext(c.Request.Context()).Where("document_id = ? AND version = ?", row.DocumentID, row.Version).
-			First(&version).Error
-		storedText, _ := h.readStoredObject(c, tenantID, version.SearchTextPath)
-		previousText := string(storedText)
-		results = append(results, documentLibraryCandidate{
-			DocumentID: row.DocumentID, Title: row.Title, Version: row.Version,
-			FileName: row.FileName, MatchedTerms: row.MatchedTerms,
-			MatchPercent:  min(100, row.MatchedTerms*100/max(1, len(terms))),
-			ExtractedText: excerpt(previousText, 260),
-		})
-		possibleConflicts = append(possibleConflicts,
-			compareDocumentRules(row.DocumentID, row.Title, row.Version, row.FileName, previousText, parsed)...)
-		if len(possibleConflicts) > 20 {
-			possibleConflicts = possibleConflicts[:20]
+	db := h.db.WithContext(c.Request.Context())
+	tenant := documentLibraryTenant(c)
+	fileHash := libraryHash(body)
+	rows := []documentLibraryCandidate{}
+	duplicate, err := libraryDuplicate(db, tenant, fileHash, "")
+	contentHash := ""
+	if err == nil && duplicate == nil {
+		parsed, parseErr := h.readDocument(c, header.Filename, body)
+		if parseErr == nil {
+			contentHash = libraryContentHash(parsed)
+			duplicate, err = libraryDuplicate(db, tenant, "", contentHash)
+			if err == nil && duplicate == nil {
+				rows, err = h.libraryMatches(c, header.Filename, parsed)
+			}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": results, "possible_conflicts": possibleConflicts})
+	if err != nil {
+		revisionError(c, 500, "候选文档检索失败")
+		return
+	}
+	if duplicate != nil {
+		rows = append(rows, *duplicate)
+	}
+	c.JSON(200, gin.H{"success": true, "data": rows, "file_hash": fileHash, "content_hash": contentHash})
 }
 
 // PossibleConflicts finds clauses on related topics with different numeric
@@ -250,7 +281,7 @@ func (h *DocumentLibraryHandler) PossibleConflicts(c *gin.Context) {
 		Select("d.id AS document_id, d.title, d.current_version AS version, v.file_name").
 		Joins("JOIN document_library_documents AS d ON d.id = t.document_id AND d.tenant_id = t.tenant_id").
 		Joins("JOIN document_library_versions AS v ON v.document_id = d.id AND v.version = d.current_version").
-		Where("t.tenant_id = ? AND t.version = d.current_version AND t.term IN ?", tenantID, terms).
+		Where("t.tenant_id = ? AND d.recycled_at IS NULL AND t.version = d.current_version AND t.term IN ?", tenantID, terms).
 		Group("d.id, d.title, d.current_version, v.file_name").
 		Order("COUNT(DISTINCT t.term) DESC").Limit(20).Find(&candidates).Error
 	if err != nil {
@@ -401,7 +432,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 	}
 	var document types.DocumentLibraryDocument
 	if documentID != "" {
-		if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ?", tenantID, documentID).First(&document).Error; err != nil {
+		if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, documentID).First(&document).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
 			return
 		}
@@ -409,17 +440,31 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 			title = document.Title
 		}
 	} else {
-		document = types.DocumentLibraryDocument{ID: uuid.NewString(), TenantID: tenantID, Title: title, Tags: "[]"}
+		folder, ok := libraryFolder(c.PostForm("folder"))
+		if !ok {
+			revisionError(c, 400, "目录无效")
+			return
+		}
+		document = types.DocumentLibraryDocument{ID: uuid.NewString(), TenantID: tenantID, Title: title, Tags: "[]", FolderPath: folder}
 	}
 	parsed, parseErr := h.readDocument(c, header.Filename, body)
-	fileSum := sha256.Sum256(body)
+	fileHash := libraryHash(body)
+	contentHash := libraryContentHash(parsed)
+	if parseErr != nil {
+		contentHash = ""
+	}
+	if expected := c.PostForm("base_version"); expected != "" && expected != strconv.Itoa(document.CurrentVersion) {
+		revisionError(c, 409, "目标文档已更新，请重新核对版本")
+		return
+	}
+	uploadID := uuid.NewString()
 	versionNumber := document.CurrentVersion + 1
 	storage, err := documentLibraryFileService(c, tenantID, "", h.fileService, h.tenantService, h.storageResolver)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无法连接文档存储"})
 		return
 	}
-	storageName := fmt.Sprintf("doclib-%s-v%d-%s", document.ID, versionNumber, filepath.Base(header.Filename))
+	storageName := fmt.Sprintf("doclib-%s-v%d-%s", uploadID, versionNumber, filepath.Base(header.Filename))
 	objectPath, err := storage.SaveBytes(c.Request.Context(), body, tenantID, storageName, false)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "文件写入对象存储失败"})
@@ -428,7 +473,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 	searchTextPath := ""
 	if strings.TrimSpace(parsed) != "" {
 		searchTextPath, err = storage.SaveBytes(c.Request.Context(), []byte(parsed), tenantID,
-			fmt.Sprintf("doclib-%s-v%d-search.txt", document.ID, versionNumber), false)
+			fmt.Sprintf("doclib-%s-v%d-search.txt", uploadID, versionNumber), false)
 		if err != nil {
 			_ = storage.DeleteFile(c.Request.Context(), objectPath)
 			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "文档检索文本保存失败"})
@@ -442,12 +487,38 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		parseStatus = "parse_failed"
 	}
 	version := types.DocumentLibraryVersion{
-		ID: uuid.NewString(), DocumentID: document.ID, TenantID: tenantID, Version: versionNumber,
+		ID: uploadID, DocumentID: document.ID, TenantID: tenantID, Version: versionNumber,
 		FileName: filepath.Base(header.Filename), FileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(header.Filename)), "."),
-		FileSize: int64(len(body)), FileHash: hex.EncodeToString(fileSum[:]), ObjectPath: objectPath,
+		FileSize: int64(len(body)), FileHash: fileHash, ContentHash: contentHash, ObjectPath: objectPath,
 		SearchTextPath: searchTextPath, ParseStatus: parseStatus, CreatedBy: createdBy,
 	}
+	if parseStatus == "ready" {
+		now := time.Now().UTC()
+		version.EffectiveAt = &now
+	}
+	var duplicate *documentLibraryCandidate
+	duplicateFound := errors.New("duplicate upload")
 	txErr := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		// Concurrent batches may both pass preflight. Serialize competing
+		// writes by digest until commit, including across backend processes.
+		if tx.Dialector.Name() == "postgres" {
+			for _, key := range []string{"file:" + fileHash, "text:" + contentHash} {
+				if key == "text:" {
+					continue
+				}
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", fmt.Sprint(tenantID, ":", key)).Error; err != nil {
+					return err
+				}
+			}
+		}
+		var lookupErr error
+		duplicate, lookupErr = libraryDuplicate(tx, tenantID, fileHash, contentHash)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if duplicate != nil && (duplicate.Kind == "file" || c.PostForm("confirm_content") != contentHash) {
+			return duplicateFound
+		}
 		if document.CurrentVersion == 0 {
 			document.CreatedBy = createdBy
 			if err := tx.Create(&document).Error; err != nil {
@@ -457,7 +528,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		if err := tx.Create(&version).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&document).Updates(map[string]any{"title": title, "current_version": versionNumber, "updated_at": time.Now()}).Error; err != nil {
+		if err := advanceLibraryVersion(tx, &document, &version, title); err != nil {
 			return err
 		}
 		indexedTerms := documentLibraryTerms(parsed)
@@ -466,7 +537,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 			for _, term := range indexedTerms {
 				terms = append(terms, types.DocumentLibraryTerm{TenantID: tenantID, DocumentID: document.ID, Version: versionNumber, Term: term})
 			}
-			if err := tx.Create(&terms).Error; err != nil {
+			if err := tx.CreateInBatches(&terms, 200).Error; err != nil {
 				return err
 			}
 		}
@@ -477,22 +548,25 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		if searchTextPath != "" {
 			_ = storage.DeleteFile(c.Request.Context(), searchTextPath)
 		}
+		if errors.Is(txErr, duplicateFound) {
+			c.JSON(200, gin.H{"success": true, "data": gin.H{"duplicate": duplicate, "content_hash": contentHash}})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "文档版本记录保存失败"})
 		return
 	}
-	document.Title = title
-	document.CurrentVersion = versionNumber
-	document.UpdatedAt = time.Now()
-	h.syncLinkedKnowledgeBases(c, document.ID, versionNumber, body, version.FileName)
+	syncFailed := version.EffectiveAt != nil && documentID != "" && h.syncLinkedKnowledgeBases(c, document.ID, versionNumber, body, version.FileName)
+
+	h.routeUpload(c, version, documentID == "")
 	version.ObjectPath = ""
 	version.SearchTextPath = ""
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": gin.H{"document": document, "version": version}})
+	c.JSON(http.StatusCreated, gin.H{"success": true, "data": gin.H{"document": document, "version": version, "sync_failed": syncFailed}})
 }
 
 func (h *DocumentLibraryHandler) ListLinks(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	var document types.DocumentLibraryDocument
-	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ?", tenantID, c.Param("id")).First(&document).Error; err != nil {
+	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, c.Param("id")).First(&document).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
 		return
 	}
@@ -510,7 +584,7 @@ func (h *DocumentLibraryHandler) ListLinks(c *gin.Context) {
 	views := make([]linkView, 0, len(links))
 	for _, link := range links {
 		var kb types.KnowledgeBase
-		_ = h.db.WithContext(c.Request.Context()).Select("id, name").Where("id = ?", link.KnowledgeBaseID).First(&kb).Error
+		_ = h.db.WithContext(c.Request.Context()).Select("id, name").Where("tenant_id = ? AND id = ?", tenantID, link.KnowledgeBaseID).First(&kb).Error
 		views = append(views, linkView{DocumentLibraryLink: link, KnowledgeBaseName: kb.Name})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": views})
@@ -527,6 +601,7 @@ func (h *DocumentLibraryHandler) refreshDocumentLibraryLinks(c *gin.Context, ten
 			Where("tenant_id = ? AND id = ?", tenantID, link.KnowledgeID).First(&knowledge).Error; err != nil {
 			continue
 		}
+		pending := link.PendingVersion
 		updates := map[string]any{}
 		if knowledge.ParseStatus == types.ParseStatusCompleted {
 			link.SyncedVersion = link.PendingVersion
@@ -546,14 +621,14 @@ func (h *DocumentLibraryHandler) refreshDocumentLibraryLinks(c *gin.Context, ten
 		if len(updates) > 0 {
 			updates["updated_at"] = time.Now()
 			_ = h.db.WithContext(c.Request.Context()).Model(&types.DocumentLibraryLink{}).
-				Where("tenant_id = ? AND id = ?", tenantID, link.ID).Updates(updates).Error
+				Where("tenant_id = ? AND id = ? AND pending_version = ?", tenantID, link.ID, pending).Updates(updates).Error
 		}
 	}
 }
 
 // Links are supplied in the request body or loaded from storage, so there is
 // no :kb_id route guard. Recheck ownership and grant only the current KB for
-// each write, including replacements initiated by a later upload or restore.
+// each write, including replacements initiated by a later activation.
 func (h *DocumentLibraryHandler) linkWriteContext(c *gin.Context, kbID string) (context.Context, error) {
 	ctx := c.Request.Context()
 	kb, err := h.kbService.GetKnowledgeBaseByID(ctx, kbID)
@@ -576,64 +651,91 @@ func (h *DocumentLibraryHandler) linkWriteContext(c *gin.Context, kbID string) (
 }
 
 func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
-	tenantID := documentLibraryTenant(c)
 	var request struct {
+		Recommendation  string `json:"recommendation"`
+		ExpectedVersion int    `json:"expected_version"`
 		KnowledgeBaseID string `json:"knowledge_base_id" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请选择知识库"})
 		return
 	}
-	var document types.DocumentLibraryDocument
-	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ?", tenantID, c.Param("id")).First(&document).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
+	code, link, message := h.createLibraryLink(c, c.Param("id"), request.KnowledgeBaseID, request.ExpectedVersion, request.Recommendation, false)
+	if link == nil {
+		revisionError(c, code, message)
 		return
 	}
-	writeCtx, err := h.linkWriteContext(c, request.KnowledgeBaseID)
+	c.JSON(code, gin.H{"success": true, "data": link})
+}
+
+func (h *DocumentLibraryHandler) createLibraryLink(c *gin.Context, id, kbID string, expected int, job string, automatic bool) (int, *types.DocumentLibraryLink, string) {
+	tenantID := documentLibraryTenant(c)
+	var document types.DocumentLibraryDocument
+	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, id).First(&document).Error; err != nil {
+		return http.StatusNotFound, nil, "文档不存在"
+	}
+	if expected > 0 && (document.EffectiveVersion != expected || document.CurrentVersion != expected) {
+		return 409, nil, "文档已变化，请重新分类"
+	}
+	if job != "" {
+		result := decodeRoute(document.Routing)
+		cfg := h.routingSettings(c)
+		if expected <= 0 || !libraryEditor(c) || result.Job != job || cfg.Mode == "" || cfg.Mode == "manual" {
+			return 409, nil, "分类建议已变化，请刷新"
+		}
+		if automatic {
+			if cfg.Mode != "auto" || result.State != "running" || (kbID != cfg.AdvisorID && kbID != cfg.MediaID) {
+				return 409, nil, "自动关联已关闭"
+			}
+		} else if (result.State != "ready" && result.State != "link_failed") || !slices.Contains(result.targets(cfg), kbID) {
+			return 409, nil, "请重新核对推荐知识库"
+		}
+	}
+	if document.EffectiveVersion == 0 {
+		return 409, nil, "暂无可用版本，请检查正文解析结果"
+	}
+	writeCtx, err := h.linkWriteContext(c, kbID)
 	if errors.Is(err, access.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "知识库不存在"})
-		return
+		return http.StatusNotFound, nil, "知识库不存在"
 	}
 	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "无权修改该知识库"})
-		return
+		return http.StatusForbidden, nil, "无权修改该知识库"
 	}
 	var existing types.DocumentLibraryLink
 	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND document_id = ? AND knowledge_base_id = ?",
-		tenantID, document.ID, request.KnowledgeBaseID).First(&existing).Error; err == nil {
-		c.JSON(http.StatusOK, gin.H{"success": true, "data": existing})
-		return
+		tenantID, document.ID, kbID).First(&existing).Error; err == nil {
+		return 200, &existing, ""
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "知识库关联读取失败"})
-		return
+		return http.StatusInternalServerError, nil, "知识库关联读取失败"
 	}
 	var version types.DocumentLibraryVersion
 	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND document_id = ? AND version = ?",
-		tenantID, document.ID, document.CurrentVersion).First(&version).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "当前文档版本不存在"})
-		return
+		tenantID, document.ID, document.EffectiveVersion).Where("parse_status = ?", "ready").First(&version).Error; err != nil {
+		return http.StatusNotFound, nil, "当前文档版本不存在"
 	}
 	body, err := h.readStoredObject(c, tenantID, version.ObjectPath)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "无法读取文档原件"})
-		return
+		return http.StatusBadGateway, nil, "无法读取文档原件"
 	}
 	fileHeader, cleanup, err := multipartHeader(version.FileName, body)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "文档无法交给解析流程"})
-		return
+		return http.StatusInternalServerError, nil, "文档无法交给解析流程"
 	}
 	defer cleanup()
 	metadata := map[string]string{"document_library_id": document.ID, "document_library_version": fmt.Sprint(version.Version)}
-	knowledge, createErr := h.knowledgeService.CreateKnowledgeFromFile(writeCtx, request.KnowledgeBaseID, fileHeader,
+	knowledge, createErr := h.knowledgeService.CreateKnowledgeFromFile(writeCtx, kbID, fileHeader,
 		metadata, nil, version.FileName, nil, "document_library", nil)
 	var duplicate *types.DuplicateKnowledgeError
+	// A recommendation must not adopt a pre-existing, unrelated KB file:
+	// future versions would replace an original outside this library.
+	if job != "" && errors.As(createErr, &duplicate) {
+		return 409, nil, "目标库存在重复文档，请人工核对"
+	}
 	if createErr != nil && (knowledge == nil || knowledge.ID == "" || !errors.As(createErr, &duplicate)) {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": createErr.Error()})
-		return
+		return http.StatusBadRequest, nil, createErr.Error()
 	}
 	link := types.DocumentLibraryLink{
-		ID: uuid.NewString(), TenantID: tenantID, DocumentID: document.ID, KnowledgeBaseID: request.KnowledgeBaseID,
+		ID: uuid.NewString(), TenantID: tenantID, DocumentID: document.ID, KnowledgeBaseID: kbID,
 		KnowledgeID: knowledge.ID, PendingVersion: version.Version, SyncStatus: "processing",
 	}
 	if knowledge.ParseStatus == types.ParseStatusCompleted {
@@ -641,29 +743,52 @@ func (h *DocumentLibraryHandler) AddLink(c *gin.Context) {
 		link.PendingVersion = 0
 		link.SyncStatus = "synced"
 	}
-	if err := h.db.WithContext(c.Request.Context()).Create(&link).Error; err != nil {
+	if err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		// Creating a KB entry may be slow. Recheck the selected version under lock.
+		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=? AND effective_version=? AND recycled_at IS NULL", tenantID, id, version.Version)
+		if expected > 0 {
+			q = q.Where("current_version=?", expected)
+		}
+		if job != "" {
+			q = q.Where("routing=?", document.Routing)
+		}
+		if err := q.Take(&types.DocumentLibraryDocument{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&link).Error
+	}); err != nil {
 		// A duplicate refers to existing knowledge, not an upload we can roll back.
 		if createErr == nil && knowledge.ID != "" {
 			_ = h.knowledgeService.DeleteKnowledge(writeCtx, knowledge.ID)
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "知识库关联保存失败"})
-		return
+		return http.StatusInternalServerError, nil, "知识库关联保存失败"
 	}
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": link})
+	return 201, &link, ""
 }
 
-func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, documentID string, version int, body []byte, fileName string) {
+func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, documentID string, version int, body []byte, fileName string) bool {
+	failed := false
 	tenantID := documentLibraryTenant(c)
 	var links []types.DocumentLibraryLink
 	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND document_id = ? AND knowledge_id <> ''", tenantID, documentID).Find(&links).Error; err != nil {
-		return
+		return true
+	}
+	if len(links) == 0 {
+		return false
 	}
 	fileHeader, cleanup, err := multipartHeader(fileName, body)
 	if err != nil {
-		return
+		return true
 	}
 	defer cleanup()
 	for _, link := range links {
+		if (link.SyncedVersion == version && link.SyncStatus == "synced") || (link.PendingVersion == version && link.SyncStatus == "processing") {
+			continue
+		}
+		var count int64
+		if err := h.db.WithContext(c.Request.Context()).Model(&types.DocumentLibraryDocument{}).Where("id=? AND tenant_id=? AND effective_version=? AND recycled_at IS NULL", documentID, tenantID, version).Count(&count).Error; err != nil || count != 1 {
+			return true
+		}
 		metadata := map[string]string{"document_library_id": documentID, "document_library_version": fmt.Sprint(version)}
 		writeCtx, replaceErr := h.linkWriteContext(c, link.KnowledgeBaseID)
 		var knowledge *types.Knowledge
@@ -674,7 +799,11 @@ func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, docume
 		pendingVersion := version
 		syncedVersion := link.SyncedVersion
 		lastError := ""
-		if replaceErr != nil && (knowledge == nil || knowledge.ID == "" || !errors.As(replaceErr, new(*types.DuplicateKnowledgeError))) {
+		if replaceErr == nil && (knowledge == nil || knowledge.ID != link.KnowledgeID) {
+			replaceErr = errors.New("同步未返回原关联文档")
+		}
+		if replaceErr != nil && (knowledge == nil || knowledge.ID != link.KnowledgeID || !errors.As(replaceErr, new(*types.DuplicateKnowledgeError))) {
+			failed = true
 			status = "failed"
 			pendingVersion = 0
 			lastError = replaceErr.Error()
@@ -683,11 +812,15 @@ func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, docume
 			syncedVersion = version
 			pendingVersion = 0
 		}
-		_ = h.db.WithContext(c.Request.Context()).Model(&types.DocumentLibraryLink{}).
+		result := h.db.WithContext(c.Request.Context()).Model(&types.DocumentLibraryLink{}).
 			Where("tenant_id = ? AND id = ?", tenantID, link.ID).
 			Updates(map[string]any{"sync_status": status, "pending_version": pendingVersion,
-				"synced_version": syncedVersion, "last_error": lastError, "updated_at": time.Now()}).Error
+				"synced_version": syncedVersion, "last_error": lastError, "updated_at": time.Now()})
+		if result.Error != nil || result.RowsAffected != 1 {
+			failed = true
+		}
 	}
+	return failed
 }
 
 func (h *DocumentLibraryHandler) readStoredObject(c *gin.Context, tenantID uint64, objectPath string) ([]byte, error) {
@@ -735,7 +868,7 @@ func multipartHeader(fileName string, body []byte) (*multipart.FileHeader, func(
 func (h *DocumentLibraryHandler) Versions(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	var document types.DocumentLibraryDocument
-	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ?", tenantID, c.Param("id")).First(&document).Error; err != nil {
+	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, c.Param("id")).First(&document).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
 		return
 	}
@@ -749,7 +882,7 @@ func (h *DocumentLibraryHandler) Versions(c *gin.Context) {
 		versions[i].ObjectPath = ""
 		versions[i].SearchTextPath = ""
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": versions})
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": versions, "effective_version": document.EffectiveVersion, "current_version": document.CurrentVersion})
 }
 
 func (h *DocumentLibraryHandler) UpdateTags(c *gin.Context) {
@@ -785,7 +918,7 @@ func (h *DocumentLibraryHandler) UpdateTags(c *gin.Context) {
 		return
 	}
 	result := h.db.WithContext(c.Request.Context()).Model(&types.DocumentLibraryDocument{}).
-		Where("tenant_id = ? AND id = ?", tenantID, c.Param("id")).
+		Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, c.Param("id")).
 		Updates(map[string]any{"tags": string(encoded), "updated_at": time.Now()})
 	if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "标签保存失败"})
@@ -803,7 +936,7 @@ func (h *DocumentLibraryHandler) UpdateTags(c *gin.Context) {
 func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	var document types.DocumentLibraryDocument
-	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ?", tenantID, c.Param("id")).First(&document).Error; err != nil {
+	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND id = ? AND recycled_at IS NULL", tenantID, c.Param("id")).First(&document).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "文档不存在"})
 		return
 	}
@@ -813,6 +946,15 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "历史版本不存在"})
 		return
 	}
+	if source.ParseStatus != "ready" {
+		revisionError(c, 409, "该版本未成功解析，无法恢复")
+		return
+	}
+	body, readErr := h.readStoredObject(c, tenantID, source.ObjectPath)
+	if readErr != nil || len(body) == 0 || (source.FileHash != "" && libraryHash(body) != source.FileHash) {
+		revisionError(c, 502, "无法校验原件，未恢复历史版本")
+		return
+	}
 	storage, err := documentLibraryFileService(c, tenantID, source.ObjectPath, h.fileService, h.tenantService, h.storageResolver)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "无法连接文档存储"})
@@ -820,24 +962,25 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 	}
 	nextVersion := document.CurrentVersion + 1
 	objectPath, err := storage.CopyFile(c.Request.Context(), source.ObjectPath, tenantID,
-		fmt.Sprintf("doclib-%s-v%d-%s", document.ID, nextVersion, filepath.Base(source.FileName)))
+		fmt.Sprintf("doclib-%s-v%d-%s", uuid.NewString(), nextVersion, filepath.Base(source.FileName)))
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "历史版本恢复失败"})
 		return
 	}
 	userID, _ := c.Get(types.UserIDContextKey.String())
 	createdBy, _ := userID.(string)
-	restored := types.DocumentLibraryVersion{
+	now := time.Now().UTC()
+	restored := types.DocumentLibraryVersion{EffectiveAt: &now,
 		ID: uuid.NewString(), DocumentID: document.ID, TenantID: tenantID, Version: nextVersion,
 		FileName: source.FileName, FileType: source.FileType, FileSize: source.FileSize,
-		FileHash: source.FileHash, ObjectPath: objectPath, SearchTextPath: source.SearchTextPath,
+		FileHash: source.FileHash, ContentHash: source.ContentHash, ObjectPath: objectPath, SearchTextPath: source.SearchTextPath,
 		ParseStatus: source.ParseStatus, CreatedBy: createdBy,
 	}
 	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&restored).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&document).Updates(map[string]any{"current_version": nextVersion, "updated_at": time.Now()}).Error; err != nil {
+		if err := advanceLibraryVersion(tx, &document, &restored, document.Title); err != nil {
 			return err
 		}
 		var terms []types.DocumentLibraryTerm
@@ -849,7 +992,7 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 			terms[i].Version = nextVersion
 		}
 		if len(terms) > 0 {
-			return tx.Create(&terms).Error
+			return tx.CreateInBatches(&terms, 200).Error
 		}
 		return nil
 	})
@@ -858,19 +1001,18 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "历史版本记录保存失败"})
 		return
 	}
-	if restoredBytes, readErr := h.readStoredObject(c, tenantID, restored.ObjectPath); readErr == nil {
-		h.syncLinkedKnowledgeBases(c, document.ID, nextVersion, restoredBytes, restored.FileName)
-	}
+	syncFailed := h.syncLinkedKnowledgeBases(c, document.ID, nextVersion, body, restored.FileName)
+	h.routeUpload(c, restored, false)
 	restored.ObjectPath = ""
 	restored.SearchTextPath = ""
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": restored})
+	c.JSON(http.StatusCreated, gin.H{"success": true, "data": restored, "sync_failed": syncFailed})
 }
 
 func (h *DocumentLibraryHandler) DownloadVersion(c *gin.Context) {
 	tenantID := documentLibraryTenant(c)
 	var version types.DocumentLibraryVersion
 	if err := h.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND document_id = ? AND version = ?",
-		tenantID, c.Param("id"), c.Param("version")).First(&version).Error; err != nil {
+		tenantID, c.Param("id"), c.Param("version")).Where("EXISTS (SELECT 1 FROM document_library_documents d WHERE d.id=document_library_versions.document_id AND d.tenant_id=document_library_versions.tenant_id AND d.recycled_at IS NULL)").First(&version).Error; err != nil {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -918,7 +1060,7 @@ func documentLibraryTerms(content string) []string {
 	flushLatin := func() {
 		term := latin.String()
 		latin.Reset()
-		if len([]rune(term)) >= 2 {
+		if n := len([]rune(term)); n >= 2 && n <= 128 {
 			if _, exists := seen[term]; !exists {
 				seen[term] = struct{}{}
 				terms = append(terms, term)

@@ -11,6 +11,7 @@
             <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }" style="--wails-draggable: no-drag">
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
+              <RoutingAgentPanel v-if="authStore.hasRole('admin')" :key="String(authStore.effectiveTenantId)" />
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('agent.createAgent')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
                   data-guide="agent-list-create" style="--wails-draggable: no-drag" @click="handleCreateAgent">
@@ -735,6 +736,7 @@
 </template>
 
 <script setup lang="ts">
+import RoutingAgentPanel from '../knowledge/components/RoutingAgentPanel.vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { agentUsesMcp } from '../../utils/agentMcp'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'

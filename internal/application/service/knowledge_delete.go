@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/masterversion"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
@@ -671,11 +672,19 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		}
 		sourceOwnersByPath[p] = append(sourceOwnersByPath[p], knowledge.ID)
 	}
+	var sourceError error
 	for _, filePath := range sourcePaths {
 		kbID := sourcePathKB[filePath]
+		strict := masterversion.IsPurge(ctx, sourceOwnersByPath[filePath][0], kbID)
 		fSvc := kbPathResolvers[kbID](filePath)
+		if strict && fSvc == nil {
+			sourceError = errors.New("source storage unavailable")
+		}
 		if bad, err := isUnresolvedFileService(fSvc); bad {
 			logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge resolve storage backend failed")
+			if strict {
+				sourceError = err
+			}
 			continue
 		}
 		releaser := knowledgeResourceOwners(s.resourceCatalog, sourceOwnersByPath[filePath]...)
@@ -686,6 +695,9 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		if fSvc != nil {
 			if err := fSvc.DeleteFile(ctx, filePath); err != nil {
 				logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge delete file failed")
+				if strict {
+					sourceError = err
+				}
 			}
 		}
 	}
@@ -737,7 +749,7 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		recordKBActivity(ctx, s.audit, tenantInfo.ID, kbID, types.AuditActionKnowledgeBatchDeleted,
 			"knowledge", "", types.AuditOutcomeSuccess, details)
 	}
-	return nil
+	return sourceError
 }
 
 func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowledge *types.Knowledge) error {

@@ -14,7 +14,7 @@ export type DecisionKind = 'enroll' | 'approve' | 'rollback' | 'cancel'
 export interface Decision {
   seq: number
   version: number
-  action: DecisionKind
+  action: DecisionKind | 'trash' | 'restore'
   actor: string
   created_at: string
   effective_at: string
@@ -64,5 +64,28 @@ export function masterVersions(kb: string, id: string) {
     },
     decide: async (action: DecisionKind, version: number, expected: number, reason: string, date?: string): Promise<VersionHistory> =>
       (await post(root + '/decisions', { action, version, expected_seq: expected, reason, effective_at: date })).data,
+  }
+}
+
+export interface BinEntry {
+  family_id: string
+  file_name: string
+  versions: number
+  seq: number
+  deleted_at?: string
+  deleted_by?: string
+  purging?: boolean
+  details?: { version: number; file_name: string; file_size: number; folder_path: string; created_at: string }[]
+}
+
+export function masterBin(kb: string) {
+  const root = '/api/v1/document-library/master/' + encodeURIComponent(kb) + '/trash'
+  return {
+    list: (ids: string[]) => post<{ data: BinEntry[] | null; can_purge?: boolean }>(root + '/list', { ids }),
+    purge: (entries: BinEntry[], confirmation: string) => post(root + '/purge', {
+      confirmation, items: entries.map(({ family_id, seq, versions }) => ({ family_id, seq, versions })),
+    }, { timeout: 180000 }),
+    change: (action: 'restore' | 'trash', entries: BinEntry[]) =>
+      post(root + '/change', { action, items: entries.map(({ family_id, seq, versions }) => ({ family_id, seq, versions })) }),
   }
 }

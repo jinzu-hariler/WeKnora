@@ -16,6 +16,7 @@ interface Tag {
 }
 
 interface KnowledgeItem {
+  master_trashed?: boolean;
   id: string;
   file_name: string;
   original_file_name?: string;
@@ -332,7 +333,8 @@ const handleAction = (action: 'download' | 'edit' | 'reparse' | 'cancel-parse' |
             :file-name="item.file_type ? `document.${item.file_type.toLowerCase()}` : (item.original_file_name || item.file_name)" />
           <div class="row-file-text">
             <div class="row-title-line">
-              <button type="button" class="row-file-name" :title="item.description ? `${item.file_name}\n${item.description}` : item.file_name"
+              <t-tag v-if="item.master_trashed" size="small" theme="warning" variant="light" style="flex-shrink:0">{{ t('documentLibrary.bin.badge') }}</t-tag>
+          <button type="button" class="row-file-name" :title="item.description ? `${item.file_name}\n${item.description}` : item.file_name"
                 @click.stop="emit('open', item)">{{ item.file_name }}</button>
             </div>
             <span class="row-file-meta">

@@ -1147,11 +1147,12 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	}
 
 	filter := types.KnowledgeListFilter{
-		TagIDs:      parseCommaSeparatedTagIDs(c.Query("tag_ids")),
-		Keyword:     c.Query("keyword"),
-		FileType:    c.Query("file_type"),
-		ParseStatus: c.Query("parse_status"),
-		Source:      c.Query("source"),
+		MasterLibrary: c.Query("master_library") == "true",
+		TagIDs:        parseCommaSeparatedTagIDs(c.Query("tag_ids")),
+		Keyword:       c.Query("keyword"),
+		FileType:      c.Query("file_type"),
+		ParseStatus:   c.Query("parse_status"),
+		Source:        c.Query("source"),
 		SortBy: types.KnowledgeListSortField(
 			c.DefaultQuery("sort_by", string(types.KnowledgeListSortByCreatedAt)),
 		),

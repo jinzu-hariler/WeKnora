@@ -69,7 +69,8 @@ type RemoteAPIVLM struct {
 
 // NewRemoteAPIVLM creates a remote-API backed VLM instance.
 func NewRemoteAPIVLM(config *Config) (*RemoteAPIVLM, error) {
-	if err := validateVLMBaseURL(config.BaseURL); err != nil {
+	baseURL := chat.LocalRelayURL(config.BaseURL)
+	if err := validateVLMBaseURL(baseURL); err != nil {
 		return nil, err
 	}
 
@@ -89,7 +90,7 @@ func NewRemoteAPIVLM(config *Config) (*RemoteAPIVLM, error) {
 	client, err := chat.NewRemoteChat(&chat.ChatConfig{
 		Source:        types.ModelSourceRemote,
 		ModelType:     types.ModelTypeVLLM,
-		BaseURL:       config.BaseURL,
+		BaseURL:       baseURL,
 		ModelName:     config.ModelName,
 		APIKey:        config.APIKey,
 		ModelID:       config.ModelID,

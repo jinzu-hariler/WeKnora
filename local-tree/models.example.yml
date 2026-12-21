@@ -1,0 +1,40 @@
+# Copy to .private/models.yml. Replace the three model endpoints everywhere.
+# Set the master UUID and comma-separated target UUIDs before enabling.
+services:
+  app:
+    environment:
+      MASTER_KB_ID: "REPLACE_WITH_LOCAL_IDS"
+      MASTER_TARGET_KB_IDS: "REPLACE_WITH_LOCAL_IDS"
+      SSRF_WHITELIST_EXTRA: model-relay,model.example.org,vectors.example.org
+      LOCAL_CHAT_RELAY_ORIGIN: 192.0.2.2:8686
+    links: ["model-relay:model.example.org", "vector-relay:vectors.example.org"]
+    depends_on:
+      model-relay: {condition: service_healthy}
+      vector-relay: {condition: service_healthy}
+  model-relay: &relay
+    image: weknora-tree/docreader:snapshot-1216
+    entrypoint: ["/app/.venv/bin/python", "-I", "/relay.py"]
+    command: []
+    environment:
+      MODEL_HTTP: 192.0.2.2:8686
+      MODEL_TLS: model.example.org
+    volumes: ["./model_relay.py:/relay.py:ro"]
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-I", "/relay.py", "--check"]
+      interval: 15s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      default: {}
+      outbound: {}
+  vector-relay:
+    <<: *relay
+    environment:
+      MODEL_TLS: vectors.example.org
+networks:
+  outbound: {}

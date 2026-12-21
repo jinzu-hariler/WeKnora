@@ -78,6 +78,10 @@ func (d *HandlerDispatcher) Dispatch(ctx context.Context, identity Identity, cal
 		return nil, errors.New("operation identity is incomplete")
 	}
 	reqCtx = types.WithAuditAgentAction(reqCtx, identity.Agent)
+	// Carry only a restrictive marker, never the run's authorization grants.
+	if scope, ok := types.StandingGrantScopeFromContext(ctx); ok && scope.Scope == types.AgentGrantScopeAutomation {
+		reqCtx = types.WithAutomationRead(reqCtx)
+	}
 
 	req, err := http.NewRequestWithContext(reqCtx, call.Method, call.URI(), bytes.NewReader(call.Body))
 	if err != nil {

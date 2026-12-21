@@ -92,7 +92,11 @@ func (h *ModelHandler) CreateModel(c *gin.Context) {
 
 	// SSRF validation for model BaseURL
 	if req.Parameters.BaseURL != "" {
-		if err := secutils.ValidateURLForSSRF(req.Parameters.BaseURL); err != nil {
+		baseURL := req.Parameters.BaseURL
+		if req.Type == types.ModelTypeKnowledgeQA || req.Type == types.ModelTypeVLLM {
+			baseURL = chat.LocalRelayURL(baseURL)
+		}
+		if err := secutils.ValidateURLForSSRF(baseURL); err != nil {
 			logger.Warnf(ctx, "SSRF validation failed for model BaseURL: %v", err)
 			c.Error(errors.NewBadRequestError(secutils.FormatSSRFError("Base URL", req.Parameters.BaseURL, err)))
 			return
@@ -806,7 +810,11 @@ func (h *ModelHandler) UpdateModel(c *gin.Context) {
 
 	// SSRF validation for updated model BaseURL
 	if req.Parameters.BaseURL != "" {
-		if err := secutils.ValidateURLForSSRF(req.Parameters.BaseURL); err != nil {
+		baseURL := req.Parameters.BaseURL
+		if model.Type == types.ModelTypeKnowledgeQA || model.Type == types.ModelTypeVLLM {
+			baseURL = chat.LocalRelayURL(baseURL)
+		}
+		if err := secutils.ValidateURLForSSRF(baseURL); err != nil {
 			logger.Warnf(ctx, "SSRF validation failed for model BaseURL: %v", err)
 			c.Error(errors.NewBadRequestError(secutils.FormatSSRFError("Base URL", req.Parameters.BaseURL, err)))
 			return

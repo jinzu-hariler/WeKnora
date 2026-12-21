@@ -8,6 +8,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/models/api"
@@ -106,7 +107,7 @@ func ConfigFromModel(m *types.Model, appID, appSecret string) *ChatConfig {
 		ModelID:        m.ID,
 		ModelType:      m.Type,
 		APIKey:         m.Parameters.APIKey,
-		BaseURL:        m.Parameters.BaseURL,
+		BaseURL:        LocalRelayURL(m.Parameters.BaseURL),
 		ModelName:      m.Name,
 		Source:         m.Source,
 		Provider:       m.Parameters.Provider,
@@ -230,4 +231,16 @@ func NewRemoteChat(config *ChatConfig) (Chat, error) {
 	default:
 		return nil, fmt.Errorf("unsupported chat api %q for provider %s", resolved.API, vendor.ID)
 	}
+}
+
+// LocalRelayURL maps only the exact HTTP origin configured for local chat
+// and vision. Keep the stored URL for credential matching and vendor identity.
+// The mapped endpoint must still pass normal SSRF validation.
+func LocalRelayURL(raw string) string {
+	host := os.Getenv("LOCAL_CHAT_RELAY_ORIGIN")
+	origin := "http://" + host
+	if host != "" && (raw == origin || strings.HasPrefix(raw, origin+"/")) {
+		return "http://model-relay:18686" + strings.TrimPrefix(raw, origin)
+	}
+	return raw
 }

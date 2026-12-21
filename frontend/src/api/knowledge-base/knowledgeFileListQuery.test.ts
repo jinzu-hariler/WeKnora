@@ -18,3 +18,10 @@ test('知识文件列表请求会传递排序字段和方向', () => {
   assert.equal(query.get('sort_order'), 'asc');
   assert.equal(query.get('folder_path'), '');
 });
+
+test('仅文档库列表请求排除回收站', () => {
+  const page = { page: 1, page_size: 20 };
+  assert.equal(new URLSearchParams(buildListKnowledgeFilesQuery(page)).has('master_library'), false);
+  const query = buildListKnowledgeFilesQuery({ ...page, master_library: true });
+  assert.equal(new URLSearchParams(query).get('master_library'), 'true');
+});

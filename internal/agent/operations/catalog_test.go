@@ -542,6 +542,7 @@ func TestDispatchDetachesContextAndCarriesIdentity(t *testing.T) {
 	parent, cancel := context.WithTimeout(context.WithValue(context.Background(), ctxKey{}, "leak"), time.Minute)
 	defer cancel()
 	parent = context.WithValue(parent, types.TenantIDContextKey, uint64(99))
+	parent = types.WithStandingGrantScope(parent, types.GrantScope{Scope: types.AgentGrantScopeAutomation, ScopeID: "run"})
 	resp, err := d.Dispatch(parent, Identity{
 		UserID: "u1", TenantID: 7, Language: "zh-CN",
 		Agent: types.AuditAgentAction{SessionID: "s1", Operation: "knowledge.delete"},
@@ -551,6 +552,9 @@ func TestDispatchDetachesContextAndCarriesIdentity(t *testing.T) {
 	assert.JSONEq(t, `{"ok":true}`, string(resp.Body))
 
 	ctx := got.Context()
+	assert.True(t, types.IsAutomationRead(ctx))
+	_, grant := types.StandingGrantScopeFromContext(ctx)
+	assert.False(t, grant)
 	assert.Nil(t, ctx.Value(ctxKey{}), "agent run values must not reach the handler")
 	assert.Nil(t, ctx.Value(types.TenantIDContextKey))
 	_, hasDeadline := ctx.Deadline()

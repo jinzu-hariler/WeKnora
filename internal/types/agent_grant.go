@@ -152,3 +152,15 @@ func (b AutomationBinding) Hash() string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+type automationReadKey struct{}
+
+// WithAutomationRead restricts internal requests without forwarding permissions.
+func WithAutomationRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, automationReadKey{}, true)
+}
+
+func IsAutomationRead(ctx context.Context) bool {
+	scope, ok := StandingGrantScopeFromContext(ctx)
+	return ctx.Value(automationReadKey{}) == true || (ok && scope.Scope == AgentGrantScopeAutomation)
+}

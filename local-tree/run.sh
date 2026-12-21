@@ -4,11 +4,12 @@ cd "$(dirname "$0")"
 backup="${WEKNORA_BACKUP:-../../10.6-20261216-071302}"
 action=${1:-up}
 compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml -f 9663.yml)
+[[ ! -s .private/models.yml ]] || compose+=(-f .private/models.yml)
 case "$action" in
     down) "${compose[@]}" down --remove-orphans; exit ;;
     ps) "${compose[@]}" ps; exit ;;
-    up|prepare|config|build) ;;
-    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build]' >&2; exit 2 ;;
+    up|prepare|config|build|dev-app|dev-frontend) ;;
+    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build|dev-app|dev-frontend]' >&2; exit 2 ;;
 esac
 umask 077
 mkdir -p .private
@@ -28,6 +29,19 @@ fi
 if [[ $action == config ]]; then "${compose[@]}" config --services; exit; fi
 exec 9> .private/setup.lock
 flock -n 9 || { echo "Another setup is running" >&2; exit 1; }
+if [[ $action == dev-app ]]; then
+    bash dev-build.sh
+    "${compose[@]}" -f dev.yml up -d --wait --wait-timeout 160 --no-build --pull never --force-recreate app
+    exit
+fi
+if [[ $action == dev-frontend ]]; then
+    # Do not let Compose replace the source backend with the packaged one.
+    "${compose[@]}" up -d --no-deps --no-build --pull never ui9663
+    curl --noproxy '*' -fsS --retry 15 --retry-delay 2 --retry-all-errors --max-time 10 \
+        http://127.0.0.1:9663/api/v1/auth/config -o /dev/null
+    echo "http://127.0.0.1:9663/login"
+    exit
+fi
 if [[ $action == build ]]; then
     "${compose[@]}" build app
     exit

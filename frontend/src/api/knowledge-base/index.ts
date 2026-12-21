@@ -547,6 +547,7 @@ export type KnowledgeListSortField = 'updated_at' | 'created_at' | 'file_name';
 export type KnowledgeListSortOrder = 'asc' | 'desc';
 
 export interface ListKnowledgeFilesParams {
+  master_library?: boolean;
   page: number;
   page_size: number;
   tag_ids?: string;

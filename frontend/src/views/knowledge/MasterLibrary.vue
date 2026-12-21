@@ -1,10 +1,15 @@
 <template>
-  <main class="master-library">
+  <MasterRecycleBin v-if="route.query.view === 'trash' && base && editable" :key="base.id" :kb="base.id"
+    @close="router.push({ query: { ...route.query, view: undefined } })" />
+  <main v-else class="master-library">
     <header class="heading">
       <h1><t-icon name="folder-open" size="24px" />{{ t('documentLibrary.title') }}</h1>
       <span v-if="base && !editable" class="readonly"><t-icon name="lock-on" size="13px" />{{ t('documentLibrary.readOnly') }}</span>
       <t-button theme="default" variant="outline" size="small" :loading="initializing" @click="refresh">
         <template #icon><t-icon name="refresh" /></template>{{ t('common.refresh') }}
+      </t-button>
+      <t-button v-if="editable" variant="outline" theme="default" @click="router.push({ query: { ...route.query, view: 'trash' } })">
+        <template #icon><t-icon name="delete" /></template>{{ t('documentLibrary.bin.title') }}
       </t-button>
       <t-button v-if="editable" theme="primary" @click="open('upload')">
         <template #icon><t-icon name="upload" /></template>{{ t('documentLibrary.upload') }}
@@ -54,6 +59,8 @@
           </t-button>
           <t-button v-if="editable" size="small" variant="outline" @click="open('move', selectedItems)">{{ t('knowledgeBase.moveToFolder.action') }}</t-button>
           <t-button v-if="editable" size="small" variant="outline" @click="open('tags', selectedItems)">{{ t('documentLibrary.addTags') }}</t-button>
+          <t-button v-if="editable && selectedItems.every(row => row.type === 'file')" size="small" variant="outline" theme="danger"
+            @click="binIds = selectedItems.map(row => row.id)">{{ t('documentLibrary.bin.remove') }}</t-button>
           <t-button size="small" variant="text" theme="default" @click="selected.clear()">{{ t('knowledgeBase.clearSelection') }}</t-button>
         </div>
         <div v-else class="location">
@@ -159,6 +166,9 @@
                         <t-dropdown-item v-if="item.channel !== 'master_archive'" @click="trace = item"><t-icon name="chart-bar" /> {{ t('knowledgeStages.viewTrace') }}</t-dropdown-item>
                         <t-dropdown-item v-if="editable" @click="open('move', [item])"><t-icon name="folder" /> {{ t('knowledgeBase.moveToFolder.action') }}</t-dropdown-item>
                         <t-dropdown-item v-if="editable || canDownload(item)" @click="selected.add(item.id)"><t-icon name="queue" /> {{ t('menu.batchManage') }}</t-dropdown-item>
+                        <t-dropdown-item v-if="editable && item.type === 'file'" theme="error" @click="binIds = [item.id]">
+                          <t-icon name="delete" /> {{ t('documentLibrary.bin.remove') }}
+                        </t-dropdown-item>
                       </t-dropdown-menu>
                     </template>
                   </t-dropdown>
@@ -172,6 +182,8 @@
           :total-content="false" :max-page-btn="5" size="small" @page-size-change="page = 1" />
       </section>
     </div>
+    <MasterTrash v-if="binIds && base && editable" :key="base.id" :kb="base.id" :ids="binIds"
+      @close="binIds = null" @saved="refresh" />
     <MasterVersions v-if="versions && base" :kb-id="base.id" :file="versions" :editable="editable"
       :downloadable="canDownload(versions)" @loaded="noteHistory" @close="closeVersions" @download="downloadRevision" />
     <MasterFileDialog v-if="dialog && base" :base="base" :tree="tree" :path="path" :tags="tags" :editable="editable"
@@ -208,6 +220,9 @@ import { isBatchDownloadableKnowledge, resolveKnowledgeDownloadFileName } from '
 import { resolveMaster, masterFileQuery, type MasterBase, type MasterFile, type LibraryTag } from './masterLibrary'
 
 import { masterStatuses, type VersionHistory, type Revision } from '@/api/document-library/masterVersions'
+const binIds = ref<string[] | null>(null)
+const MasterRecycleBin = defineAsyncComponent(() => import('./components/MasterRecycleBin.vue'))
+const MasterTrash = defineAsyncComponent(() => import('./components/MasterTrash.vue'))
 const MasterVersions = defineAsyncComponent(() => import('./components/MasterVersions.vue'))
 const KnowledgeProcessingTimeline = defineAsyncComponent(() => import('@/components/knowledge-processing-timeline.vue'))
 const { t, locale } = useI18n()
@@ -314,10 +329,14 @@ watch(search, (_, __, onCleanup) => {
 })
 watch([keyword, tag, path, fileType, sort, pageSize], () => { page.value = 1 }, { flush: 'sync' })
 
+watch(() => route.query.view, (view, old) => {
+  if (old === 'trash' && view !== 'trash') void refresh()
+})
 let generation = 0
 async function refresh() {
   const current = ++generation
   const tenant = auth.effectiveTenantId
+  binIds.value = null
   dialog.value = null
   versions.value = null
   trace.value = null
@@ -450,7 +469,7 @@ function uploaded(event: Event) {
   const detail = (event as CustomEvent).detail
   if (base.value && detail?.kbId === base.value.id) uploadsChanged.value = true
 }
-watch(() => uploadsChanged.value && !versions.value && !dialog.value && !preview.value && !trace.value &&
+watch(() => uploadsChanged.value && !binIds.value && !versions.value && !dialog.value && !preview.value && !trace.value &&
   !renaming.value && !selected.value.size && !initializing.value, ready => {
   if (ready) void refresh()
 })
@@ -481,7 +500,7 @@ watch([base, query], async ([master, params], _, onCleanup) => {
   failed.value = false
   rows.value = []
   try {
-    const result = await listKnowledgeFiles(master.id, params, { signal: controller.signal })
+    const result = await listKnowledgeFiles(master.id, { ...params, master_library: true }, { signal: controller.signal })
     if (controller.signal.aborted) return
     total.value = Number(result.total || 0)
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))

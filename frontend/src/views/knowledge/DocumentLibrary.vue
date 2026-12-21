@@ -1,94 +1,69 @@
 <template>
-  <main class="document-library-page">
-    <header class="document-library-header">
-      <div class="document-library-heading">
-        <span class="document-library-icon"><t-icon name="file" /></span>
-        <div>
-          <h1>{{ $t('documentLibrary.title') }}</h1>
-          <p>{{ $t('documentLibrary.subtitle') }}</p>
-        </div>
-      </div>
-      <div class="document-library-actions">
-        <t-input v-model="query" clearable class="document-library-search"
-          :placeholder="$t('documentLibrary.search')" :aria-label="$t('documentLibrary.search')"
-          @enter="loadDocuments">
-          <template #prefix-icon><t-icon name="search" /></template>
-        </t-input>
-        <t-button theme="primary" :loading="candidateLoading" @click="chooseFile">
+  <main class="document-library-page" :class="{ dragging }" @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
+    <LibraryBrowser :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
+      :legacy="legacy" :loading="loading" :failed="loadFailed" :editable="editable" :can-manage="canManage" :can-purge="canPurge"
+      :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @tags="openTags" @history="openVersions" @links="openLinks"
+      @read="doc => readVersion(doc.id, doc.current_version)">
+      <template v-if="editable && directActivation" #upload>
+        <t-button theme="default" variant="outline" @click="folderInput?.click()">
+          <template #icon><t-icon name="folder-open" /></template>
+          {{ t('upload.uploadFolder') }}
+        </t-button>
+        <t-button theme="primary" @click="fileInput?.click()">
           <template #icon><t-icon name="upload" /></template>
           {{ $t('documentLibrary.upload') }}
         </t-button>
-        <input ref="fileInput" class="document-library-file-input" type="file" @change="onFileSelected">
-      </div>
-    </header>
+        <input ref="fileInput" class="document-library-file-input" type="file" multiple @change="onFileSelected">
+        <input ref="folderInput" class="document-library-file-input" type="file" webkitdirectory multiple @change="onFileSelected">
+      </template>
+      <template v-if="editable" #queue>
+        <t-alert v-if="!directActivation && !loading && !loadFailed" theme="warning" :message="a('upgrade')" />
+        <DocumentUploadBatch v-if="directActivation" @review="openReview" />
+      </template>
+    </LibraryBrowser>
 
-    <section class="document-library-content">
-      <div v-if="loading" class="document-library-loading"><t-loading /></div>
-      <div v-else-if="documents.length === 0" class="document-library-empty">
-        <t-icon name="file" />
-        <strong>{{ query ? $t('documentLibrary.noResults') : $t('documentLibrary.empty') }}</strong>
-        <span>{{ $t('documentLibrary.emptyHint') }}</span>
-      </div>
-      <div v-else class="document-library-list">
-        <article v-for="doc in documents" :key="doc.id" class="document-library-row">
-          <div class="document-filetype">{{ doc.file_type?.toUpperCase() || 'FILE' }}</div>
-          <div class="document-library-row__main">
-            <div class="document-library-row__title">
-              <h2>{{ doc.title }}</h2>
-              <span class="document-version-pill">{{ $t('documentLibrary.version', { version: doc.current_version }) }}</span>
-            </div>
-            <div class="document-library-row__meta">
-              <span>{{ doc.file_name }}</span><span>{{ formatSize(doc.file_size) }}</span>
-              <span v-for="tag in tagsFor(doc)" :key="tag" class="document-tag">{{ tag }}</span>
-              <span v-if="doc.parse_status === 'parse_failed'" class="document-parse-warning">
-                <t-icon name="error-circle" /> {{ $t('documentLibrary.parseFailed') }}
-              </span>
-            </div>
-          </div>
-          <t-button variant="outline" size="small" @click="openVersions(doc)">
-            <template #icon><t-icon name="history" /></template>
-            {{ $t('documentLibrary.versions') }}
-          </t-button>
-          <t-button variant="text" size="small" @click="openTags(doc)">
-            <t-icon name="edit" /> {{ $t('documentLibrary.editTags') }}
-          </t-button>
-          <t-button variant="text" size="small" @click="openLinks(doc)">
-            <t-icon name="link" /> {{ $t('documentLibrary.linkKnowledgeBases') }}
-          </t-button>
-        </article>
-      </div>
-    </section>
-
-    <t-dialog v-model:visible="candidateDialog" :header="$t('documentLibrary.candidateTitle')"
-      :cancel-btn="$t('documentLibrary.cancel')" :confirm-btn="$t('documentLibrary.createNew')"
-      width="640px" :close-on-overlay-click="false" @cancel="closeCandidateDialog" @confirm="uploadAsNew">
-      <p class="candidate-intro">{{ $t('documentLibrary.candidateHint') }}</p>
-      <div class="candidate-list">
-        <button v-for="candidate in candidates" :key="candidate.document_id" class="candidate-card"
-          type="button" :disabled="uploading" @click="uploadAsVersion(candidate)">
-          <span class="candidate-card__icon"><t-icon name="file" /></span>
-          <span class="candidate-card__body">
-            <strong>{{ candidate.title }}</strong>
-            <span>{{ $t('documentLibrary.version', { version: candidate.version }) }} · {{ candidate.file_name }}</span>
-            <span v-if="candidate.excerpt" class="candidate-excerpt">{{ candidate.excerpt }}</span>
-          </span>
-          <span class="candidate-match">{{ candidate.matched_terms }} {{ $t('documentLibrary.matchedTerms') }}</span>
-        </button>
-      </div>
+    <t-dialog v-if="reader" :visible="true" :header="reader.compare ? t('documentLibrary.desk.compare') : t('documentLibrary.desk.preview')"
+      :footer="false" width="min(1080px, 94vw)" @close="reader=null">
+      <t-loading v-if="reader.loading" />
+      <t-alert v-else-if="reader.failed" theme="warning" :message="t('documentLibrary.desk.noText')" />
+      <template v-else>
+        <t-alert v-if="reader.truncated" theme="warning" :message="t('documentLibrary.desk.truncated')" />
+        <p v-else-if="reader.compare && !reader.panes.some(p=>p.lines.some(l=>l.changed))">{{ t('documentLibrary.desk.same') }}</p>
+        <div class="reading">
+          <section v-for="(pane,i) in reader.panes" :key="pane.version">
+            <strong>V{{ pane.version }} <template v-if="reader.compare"> · {{ t('documentLibrary.desk.' + (i ? 'added':'removed')) }} {{ pane.lines.filter(l=>l.changed).length }}</template></strong>
+            <div v-for="(line,n) in pane.lines" :key="n" :class="{changed:line.changed}">{{ line.text }}</div>
+          </section>
+        </div>
+      </template>
     </t-dialog>
 
-    <t-dialog v-model:visible="conflictDialog" :header="$t('documentLibrary.possibleConflicts')"
-      :cancel-btn="$t('documentLibrary.cancel')" :confirm-btn="$t('documentLibrary.uploadAnyway')"
-      width="720px" @cancel="closeConflictDialog" @confirm="confirmUploadDespiteConflicts">
-      <p class="candidate-intro">{{ $t('documentLibrary.conflictHint') }}</p>
-      <div class="conflict-list">
-        <article v-for="(conflict, index) in conflicts" :key="`${conflict.document_id}-${index}`" class="conflict-card">
-          <strong>{{ conflict.title }} · {{ $t('documentLibrary.version', { version: conflict.version }) }}</strong>
-          <span class="conflict-reason">{{ conflict.reason }}</span>
-          <div class="conflict-clause"><small>{{ $t('documentLibrary.existingClause') }}</small><p>{{ conflict.existing_clause }}</p></div>
-          <div class="conflict-clause"><small>{{ $t('documentLibrary.uploadedClause') }}</small><p>{{ conflict.uploaded_clause }}</p></div>
-        </article>
-      </div>
+    <t-dialog v-if="reviewItem" :visible="true" :header="t('documentLibrary.batch.review')"
+      :confirm-btn="versionOf ? t('documentLibrary.useCandidate') : t('documentLibrary.createNew')"
+      :cancel-btn="t('documentLibrary.cancel')" width="min(720px, 92vw)" :close-on-overlay-click="false"
+      @close="reviewItem = null" @cancel="reviewItem = null" @confirm="confirmReview">
+      <strong class="review-name">{{ reviewItem.name }}</strong>
+      <t-alert v-if="reviewItem.warning" theme="warning" :message="t(reviewItem.warning) + (reviewItem.relatedName ? ' · ' + reviewItem.relatedName : '')" />
+      <template v-if="reviewItem.candidates.length">
+        <p class="candidate-intro">{{ t('documentLibrary.candidateHint') }}</p>
+        <div class="candidate-list">
+          <label class="candidate-card">
+            <input v-model="versionOf" type="radio" name="target" :value="null">
+            {{ t('documentLibrary.createNew') }}
+          </label>
+          <label v-for="candidate in reviewItem.candidates" :key="candidate.document_id" class="candidate-card">
+            <input v-model="versionOf" type="radio" name="target" :value="candidate">
+            <span class="candidate-card__body">
+              <strong>{{ candidate.title }}</strong>
+              <span>{{ t('documentLibrary.version', { version: candidate.version }) }} · {{ candidate.file_name }}
+                <template v-if="candidate.matched_version && candidate.matched_version !== candidate.version"> · {{ a('sameText') }} V{{ candidate.matched_version }}</template>
+              </span>
+              <span v-if="candidate.excerpt" class="candidate-excerpt">{{ candidate.excerpt }}</span>
+            </span>
+            <span v-if="candidate.match_percent" class="candidate-match">{{ a('similarity') }} {{ candidate.match_percent }}%</span>
+          </label>
+        </div>
+      </template>
     </t-dialog>
 
     <t-dialog v-model:visible="tagsDialog" :header="$t('documentLibrary.editTags')"
@@ -98,8 +73,10 @@
     </t-dialog>
 
     <t-dialog v-model:visible="linksDialog" :header="$t('documentLibrary.linkKnowledgeBases')"
-      :confirm-btn="$t('documentLibrary.saveLinks')" :cancel-btn="$t('documentLibrary.cancel')"
+      :confirm-btn="{ content: $t('documentLibrary.saveLinks'), disabled: linksLoading || !selectedKnowledgeBaseIds.length }"
+      :cancel-btn="$t('documentLibrary.cancel')"
       @confirm="saveLinks">
+      <t-alert v-if="linkVersion" theme="info" :message="a('effective')+' V'+linkVersion" />
       <div class="library-links-current">
         <div v-for="link in links" :key="link.id" class="library-link-row">
           <span>{{ link.knowledge_base_name }}</span>
@@ -107,30 +84,50 @@
             {{ link.sync_status === 'synced' ? $t('documentLibrary.synced') : link.sync_status === 'failed' ? $t('documentLibrary.syncFailed') : $t('documentLibrary.syncing') }}
           </span>
         </div>
-        <p v-if="links.length === 0" class="library-links-empty">{{ $t('documentLibrary.noLinkedKnowledgeBases') }}</p>
+        <t-loading v-if="linksLoading" />
+        <p v-else-if="links.length === 0" class="library-links-empty">{{ $t('documentLibrary.noLinkedKnowledgeBases') }}</p>
       </div>
-      <t-select v-model="selectedKnowledgeBaseIds" multiple clearable
+      <t-select v-model="selectedKnowledgeBaseIds" multiple clearable :disabled="linksLoading"
         :options="availableKnowledgeBases" :placeholder="$t('documentLibrary.chooseKnowledgeBases')" />
     </t-dialog>
 
-    <t-dialog v-model:visible="versionsDialog" :header="versionsTitle" width="640px"
+    <t-dialog v-model:visible="versionsDialog" :header="versionsTitle" width="min(840px, 94vw)"
       :footer="false" @close="versionsDialog = false">
       <div v-if="versionsLoading" class="versions-loading"><t-loading /></div>
       <div v-else class="versions-list">
+        <div class="version-tools">
+          <strong>{{ effectiveVersion ? a('effective') + ' V' + effectiveVersion : a('inactive') }}</strong>
+          <label v-if="!legacy && versions.length>1">{{ a('baseline') }}
+            <select v-model.number="baseline">
+              <option v-for="v in versions" :key="v.id" :value="v.version">V{{ v.version }}</option>
+            </select>
+          </label>
+          <t-button v-if="editable && directActivation && versions.length" variant="outline" size="small" @click="revisionInput?.click()">{{ a('uploadRevision') }}</t-button>
+          <input ref="revisionInput" class="document-library-file-input" type="file" @change="uploadRevision">
+        </div>
+        <t-button v-if="canRetrySync && directActivation && effectiveVersion && syncFailed" :disabled="syncing" variant="outline" @click="retrySync">{{ a('retry') }} V{{ effectiveVersion }}</t-button>
         <div v-for="version in versions" :key="version.id" class="version-row">
           <div class="version-row__identity">
             <strong>{{ $t('documentLibrary.version', { version: version.version }) }}</strong>
             <span v-if="version.version === activeVersion" class="document-version-pill">{{ $t('documentLibrary.latest') }}</span>
+            <t-tag v-if="version.version === effectiveVersion" theme="success" variant="light">{{ a('effective') }}</t-tag>
           </div>
           <div class="version-row__file">{{ version.file_name }} · {{ formatSize(version.file_size) }}</div>
           <time>{{ formatDate(version.created_at) }}</time>
+          <div v-if="version.effective_at" class="audit">{{ a('activated') }} · {{ formatDate(version.effective_at) }}</div>
+          <div v-if="version.parse_status === 'parse_failed'" class="audit">{{ t('documentLibrary.parseFailed') }}</div>
+          <div class="version-tools">
+          <t-button v-if="!legacy" variant="text" size="small" @click="readVersion(activeDocumentId,version.version)">{{ t('documentLibrary.desk.preview') }}</t-button>
           <t-button variant="text" size="small" @click="downloadVersion(version)">
             <t-icon name="download" /> {{ $t('documentLibrary.download') }}
           </t-button>
-          <t-popconfirm v-if="version.version !== activeVersion" :content="$t('documentLibrary.restoreConfirm')"
+          <t-button v-if="!legacy && version.version !== baseline" variant="text" size="small"
+            @click="readVersion(activeDocumentId, Math.max(baseline,version.version), Math.min(baseline,version.version))">{{ t('documentLibrary.desk.compare') }}</t-button>
+          <t-popconfirm v-if="editable && directActivation && version.version !== activeVersion && version.parse_status === 'ready'" :content="a('restoreHint')"
             @confirm="restoreVersion(version)">
             <t-button variant="text" size="small"><t-icon name="rollback" /> {{ $t('documentLibrary.restore') }}</t-button>
           </t-popconfirm>
+          </div>
         </div>
       </div>
     </t-dialog>
@@ -138,29 +135,69 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { useAuthStore } from '@/stores/auth'
+import { useDocumentUploads } from '@/stores/documentUploads'
+import type { DocumentUpload } from '@/stores/documentUploadQueue'
+import { collectDroppedFiles } from '../platform/collectDroppedFiles'
+import LibraryBrowser from './components/LibraryBrowser.vue'
+import { tagsFor, compareParagraphs } from './documentWorkspace'
+import DocumentUploadBatch from './components/DocumentUploadBatch.vue'
 import {
-  addDocumentLink, downloadDocumentVersion, findDocumentCandidates, listDocumentLibrary, listDocumentLinks,
-  listDocumentVersions, restoreDocumentVersion, updateDocumentTags, uploadLibraryDocument,
-  type LibraryCandidate, type LibraryConflict, type LibraryDocument, type LibraryLink, type LibraryVersion,
+  type RoutingSettings, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText, listDocumentLibrary, listDocumentLinks,
+  listDocumentVersions, restoreDocumentVersion, updateDocumentTags,
+  type LibraryCandidate, type LibraryDocument, type LibraryLink, type LibraryVersion,
 } from '@/api/document-library'
 import { listKnowledgeBases } from '@/api/knowledge-base'
+import { documentLinkOptions, type LinkTarget } from './documentLibraryTargets'
 
+const auth = useAuthStore()
+const editable = computed(() => auth.hasRole('contributor'))
 const loading = ref(false)
+const loadFailed = ref(false)
 const { t } = useI18n()
-const candidateLoading = ref(false)
-const uploading = ref(false)
+const queue = useDocumentUploads()
+const a = (key: string) => t('documentLibrary.activation.' + key)
+const canRetrySync = computed(() => auth.hasRole('admin'))
+const effectiveVersion = ref(0)
+const baseline = ref(0)
+const linkVersion = ref(0)
+const syncFailed = ref(false)
+const syncing = ref(false)
+const revisionInput = ref<HTMLInputElement | null>(null)
 const versionsLoading = ref(false)
-const query = ref('')
+const storageKey = computed(() => String(auth.effectiveTenantId) + '.' + auth.user?.id)
+const legacy = ref(true)
+const directActivation = ref(false)
+const canManage = ref(false)
+const canPurge = ref(false)
+const trash = ref<LibraryDocument[]>([])
+const reader = ref<{
+  loading: boolean; failed: boolean; truncated: boolean; compare: boolean
+  panes: { version: number; lines: ReturnType<typeof compareParagraphs> }[]
+} | null>(null)
+async function readVersion(id:string, version:number, previous?:number) {
+  reader.value = { loading: true, failed: false, truncated: false, compare: !!previous, panes: [] }
+  const current = reader.value
+  try {
+    const numbers = previous ? [previous,version] : [version]
+    const results = await Promise.all(numbers.map(n => libraryVersionText(id,n)))
+    current.truncated = results.some(r=>r.truncated)
+    current.panes = results.map((r,i)=>({
+      version:numbers[i],
+      lines:compareParagraphs(r.data, results[1-i]?.data ?? r.data),
+    }))
+  } catch { current.failed = true }
+  finally { current.loading = false }
+}
 const documents = ref<LibraryDocument[]>([])
-const candidates = ref<LibraryCandidate[]>([])
-const conflicts = ref<LibraryConflict[]>([])
-const selectedFile = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
-const candidateDialog = ref(false)
-const conflictDialog = ref(false)
+const folderInput = ref<HTMLInputElement | null>(null)
+const dragging = ref(false)
+const reviewItem = ref<DocumentUpload | null>(null)
+const versionOf = ref<LibraryCandidate | null>(null)
 const versionsDialog = ref(false)
 const tagsDialog = ref(false)
 const tagsInput = ref('')
@@ -170,130 +207,148 @@ const activeVersion = ref(0)
 const versionsTitle = ref('')
 const activeDocumentId = ref('')
 const linksDialog = ref(false)
+const linksLoading = ref(false)
 const links = ref<LibraryLink[]>([])
 const selectedKnowledgeBaseIds = ref<string[]>([])
-const knowledgeBases = ref<Array<{ id: string; name: string; type?: string }>>([])
-const availableKnowledgeBases = computed(() => {
-  const linked = new Set(links.value.map(link => link.knowledge_base_id))
-  return knowledgeBases.value.filter(kb => kb.type !== 'faq' && !linked.has(kb.id))
-    .map(kb => ({ label: kb.name, value: kb.id }))
+const knowledgeBases = ref<LinkTarget[]>([])
+// Optional deployment-local map of workspace IDs to document KB IDs.
+const targetConfig = import.meta.glob<Record<string, string[]>>('./.documentLibraryTargets.json', {
+  eager: true, import: 'default',
+})['./.documentLibraryTargets.json']
+const availableKnowledgeBases = computed(() => documentLinkOptions(
+  auth.effectiveTenantId, knowledgeBases.value, links.value.map(link => link.knowledge_base_id),
+  routing.value?.threshold ? { [String(auth.effectiveTenantId)]: [routing.value.advisor_id, routing.value.media_id] } : targetConfig,
+))
+
+async function fetchRows(bin: boolean, request: number) {
+  const result = await listDocumentLibrary('', bin)
+  const data = new Map((result.data || []).map(d=>[d.id,d]))
+  let more = result.has_more
+  let offset = result.data?.length || 0
+  while (more && request === listRequest) {
+    const next = await listDocumentLibrary('', bin, offset)
+    if (!next.data?.length) break
+    next.data.forEach(d=>data.set(d.id,d))
+    offset += next.data.length
+    more = next.has_more
+  }
+  return { ...result, data: [...data.values()] }
+}
+
+const routing = ref<RoutingSettings>()
+let poll: ReturnType<typeof setTimeout> | undefined
+let listRequest = 0
+onBeforeUnmount(() => { ++listRequest; clearTimeout(poll) })
+async function loadDocuments(background = false) {
+  clearTimeout(poll)
+  const request = ++listRequest
+  if (!background) loading.value = true
+  loadFailed.value = false
+  try {
+    const result = await fetchRows(false,request)
+    if (request !== listRequest) return
+    const manage = !!result.can_manage && editable.value
+    const recycled = manage ? (await fetchRows(true,request)).data : []
+    if (request !== listRequest) return
+    const config = result.routing
+    const allowed = targetConfig?.[String(auth.effectiveTenantId)]
+    routing.value = config?.mode && (config.threshold || !allowed || [config.advisor_id, config.media_id].every(id => allowed.includes(id)))
+      ? config : undefined
+    documents.value = result.data
+    trash.value = recycled
+    legacy.value = !result.workspace
+    directActivation.value = !!result.direct_activation
+    canManage.value = manage
+    canPurge.value = manage && !!result.can_purge
+  } catch {
+    if (request === listRequest) loadFailed.value = true
+  } finally {
+    if (request === listRequest) {
+      loading.value = false
+      // Refresh only while an upload-triggered classification is in flight.
+      if (!loadFailed.value && documents.value.some(doc => doc.routing?.state === 'running')) {
+        poll = setTimeout(() => void loadDocuments(true), 3000)
+      }
+    }
+  }
+}
+
+function onFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? []).filter(file =>
+    !file.webkitRelativePath?.split('/').some(segment => segment.startsWith('.')))
+  input.value = ''
+  if (editable.value && directActivation.value) void queue.enqueue(files)
+}
+
+function dragOver(event: DragEvent) {
+  if (!editable.value || !event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  if (!directActivation.value) return
+  event.dataTransfer.dropEffect = 'copy'
+  dragging.value = true
+}
+
+function dragLeave(event: DragEvent) {
+  if (!(event.relatedTarget instanceof Node) || !(event.currentTarget as HTMLElement).contains(event.relatedTarget)) {
+    dragging.value = false
+  }
+}
+
+async function dropFiles(event: DragEvent) {
+  dragging.value = false
+  if (!editable.value || !event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  if (!directActivation.value) return MessagePlugin.warning(a('upgrade'))
+  const tenant = auth.effectiveTenantId
+  const user = auth.user?.id
+  const files = await collectDroppedFiles(event)
+  if (!editable.value || tenant !== auth.effectiveTenantId || user !== auth.user?.id) return
+  if (!files.length) return MessagePlugin.warning(t('knowledgeBase.dragFileNotText'))
+  void queue.enqueue(files)
+}
+
+function openReview(item: DocumentUpload) {
+  versionOf.value = item.revisionTarget ?? null
+  reviewItem.value = item
+}
+
+function confirmReview() {
+  if (reviewItem.value && editable.value && directActivation.value) {
+    void queue.resolve(reviewItem.value, versionOf.value ?? undefined)
+  }
+  reviewItem.value = null
+}
+
+watch([() => auth.user?.id, () => auth.effectiveTenantId, editable], () => {
+  reviewItem.value = null
+  versionOf.value = null
+  dragging.value = false
 })
 
-async function loadDocuments() {
-  loading.value = true
-  try {
-    const result: any = await listDocumentLibrary(query.value)
-    documents.value = result?.data || []
-  } catch (error: any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.loadFailed'))
-  } finally {
-    loading.value = false
-  }
-}
-
-async function loadKnowledgeBases() {
-  try {
-    const result: any = await listKnowledgeBases()
-    knowledgeBases.value = result?.data || []
-  } catch (error) {
-    console.warn('Failed to load knowledge bases for document links', error)
-  }
-}
-
-function chooseFile() {
-  if (fileInput.value) {
-    fileInput.value.value = ''
-    fileInput.value.click()
-  }
-}
-
-async function onFileSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  selectedFile.value = file
-  candidateLoading.value = true
-  try {
-    const result: any = await findDocumentCandidates(file)
-    candidates.value = result?.data || []
-    conflicts.value = result?.possible_conflicts || []
-    if (candidates.value.length > 0) {
-      candidateDialog.value = true
-    } else {
-      await uploadAsNew()
-    }
-  } catch (error: any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.candidateFailed'))
-  } finally {
-    candidateLoading.value = false
-  }
-}
-
-async function uploadAsVersion(candidate: LibraryCandidate) {
-  if (!selectedFile.value) return
-  uploading.value = true
-  try {
-    await uploadLibraryDocument(selectedFile.value, { documentId: candidate.document_id })
-    candidateDialog.value = false
-    selectedFile.value = null
-    MessagePlugin.success(t('documentLibrary.uploadSuccess'))
-    await loadDocuments()
-  } catch (error: any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.uploadFailed'))
-  } finally {
-    uploading.value = false
-  }
-}
-
-async function uploadAsNew() {
-  if (!selectedFile.value) return
-  candidateDialog.value = false
-  if (conflicts.value.length > 0) {
-    conflictDialog.value = true
-    return
-  }
-  await persistNewDocument()
-}
-
-async function confirmUploadDespiteConflicts() {
-  conflictDialog.value = false
-  await persistNewDocument()
-}
-
-function closeConflictDialog() {
-  conflictDialog.value = false
-  selectedFile.value = null
-}
-
-async function persistNewDocument() {
-  if (!selectedFile.value) return
-  uploading.value = true
-  try {
-    await uploadLibraryDocument(selectedFile.value)
-    selectedFile.value = null
-    MessagePlugin.success(t('documentLibrary.uploadSuccess'))
-    await loadDocuments()
-  } catch (error: any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.uploadFailed'))
-  } finally {
-    uploading.value = false
-  }
-}
-
-function closeCandidateDialog() {
-  candidateDialog.value = false
-  selectedFile.value = null
-}
+// Refresh during long batches without reloading the full document list for every file.
+let lastRefresh = 0
+watch([() => queue.saved, () => queue.busy], ([saved, busy]) => {
+  if (!saved || (busy && Date.now() - lastRefresh < 2000)) return
+  lastRefresh = Date.now()
+  void loadDocuments(true)
+})
 
 async function openVersions(document: LibraryDocument) {
   activeDocumentId.value = document.id
   activeVersion.value = document.current_version
-  versionsTitle.value = `${document.title} · ${document.current_version}`
+  versionsTitle.value = document.title
+  versions.value = []
+  syncFailed.value = !!document.failed_count
   versionsDialog.value = true
   versionsLoading.value = true
   try {
-    const result: any = await listDocumentVersions(document.id)
-    versions.value = result?.data || []
+    const result = await listDocumentVersions(document.id)
+    if (activeDocumentId.value !== document.id) return
+    versions.value = result.data || []
+    activeVersion.value = result.current_version ?? document.current_version
+    effectiveVersion.value = result.effective_version ?? 0
+    baseline.value = effectiveVersion.value || activeVersion.value
   } catch (error: any) {
     MessagePlugin.error(error?.message || t('documentLibrary.versionsFailed'))
   } finally {
@@ -301,9 +356,34 @@ async function openVersions(document: LibraryDocument) {
   }
 }
 
-function tagsFor(document: LibraryDocument) {
-  if (Array.isArray(document.tags)) return document.tags
-  try { return JSON.parse(document.tags || '[]') as string[] } catch { return [] }
+function uploadRevision(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !editable.value || !directActivation.value || !versions.value[0]) return
+  const { document_id, file_name, version } = versions.value[0]
+  void queue.enqueue([file], { document_id, file_name, version, title: versionsTitle.value, matched_terms: 0, match_percent: 0 })
+  versionsDialog.value = false
+}
+
+async function retrySync() {
+  if (syncing.value || !canRetrySync.value || !directActivation.value) return
+  syncing.value = true
+  const id = activeDocumentId.value
+  const n = effectiveVersion.value
+  try {
+    const response = await retryLibrarySync(id, n)
+    if (response.data.sync_failed) MessagePlugin.warning(t('documentLibrary.syncFailed'))
+    else MessagePlugin.success(a('recorded'))
+    await loadDocuments(true)
+    const doc = documents.value.find(d => d.id === id)
+    if (doc && activeDocumentId.value === id && versionsDialog.value) {
+      await openVersions(doc)
+      syncFailed.value ||= response.data.sync_failed
+    }
+  } catch (error: any) {
+    MessagePlugin.error(error?.message || t('documentLibrary.versionsFailed'))
+  } finally { syncing.value = false }
 }
 
 function openTags(document: LibraryDocument) {
@@ -323,28 +403,93 @@ async function saveTags() {
   }
 }
 
+function showLinks(doc: LibraryDocument, rows: LibraryLink[]) {
+  doc.link_ids = rows.map(link => link.knowledge_base_id)
+  doc.link_names = rows.map(link => link.knowledge_base_name).filter(Boolean)
+  doc.link_count = rows.length
+  doc.synced_count = rows.filter(link => link.sync_status === 'synced' && link.synced_version === doc.effective_version).length
+}
+
+// Older list endpoints only supply counts. Resolve visible, linked rows once
+// per list snapshot, with limited concurrency and no requests for empty rows.
+const requested = new WeakSet<LibraryDocument>()
+async function loadVisibleLinks(rows: LibraryDocument[]) {
+  const snapshot = documents.value
+  const pending = rows.filter(doc => doc.link_names == null && doc.link_count && !requested.has(doc))
+  pending.forEach(doc => requested.add(doc))
+  async function resolve() {
+    while (pending.length && snapshot === documents.value) {
+      const doc = pending.shift()!
+      try {
+        const result = await listDocumentLinks(doc.id)
+        if (snapshot === documents.value && doc.link_names == null) showLinks(doc, result.data || [])
+      } catch {
+        // Keep the count visible. Refreshing the list retries the lookup.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(pending.length, 4) }, resolve))
+}
+
+function updateOpenLinks(documentId: string, rows: LibraryLink[]) {
+  if (activeDocumentId.value !== documentId) return
+  links.value = rows
+  const doc = documents.value.find(item => item.id === documentId)
+  if (doc) showLinks(doc, rows)
+}
+
 async function openLinks(document: LibraryDocument) {
+  if (document.effective_version === 0) {
+    MessagePlugin.info(a('inactive'))
+    return openVersions(document)
+  }
+  linkVersion.value = document.effective_version || 0
   activeDocumentId.value = document.id
   selectedKnowledgeBaseIds.value = []
+  links.value = []
+  knowledgeBases.value = []
+  linksLoading.value = true
   linksDialog.value = true
   try {
-    const result: any = await listDocumentLinks(document.id)
-    links.value = result?.data || []
+    // Documents exist independently of KBs. Only the link picker needs their list.
+    const [result, bases] = await Promise.all([listDocumentLinks(document.id), listKnowledgeBases()])
+    if (activeDocumentId.value !== document.id) return
+    updateOpenLinks(document.id, result?.data || [])
+    knowledgeBases.value = bases?.data || []
   } catch (error: any) {
+    if (activeDocumentId.value !== document.id) return
+    linksDialog.value = false
     MessagePlugin.error(error?.message || t('documentLibrary.linksFailed'))
+  } finally {
+    if (activeDocumentId.value === document.id) linksLoading.value = false
   }
 }
 
 async function saveLinks() {
+  if (linksLoading.value || !selectedKnowledgeBaseIds.value.length) return
+  const documentId = activeDocumentId.value
+  const tenant = auth.effectiveTenantId
+  const selected = new Set(selectedKnowledgeBaseIds.value)
+  const options = new Set(availableKnowledgeBases.value.map(option => option.value))
+  if ([...selected].some(id => !options.has(id))) {
+    MessagePlugin.error(t('documentLibrary.linkFailed'))
+    return
+  }
+  linksLoading.value = true
   try {
-    for (const knowledgeBaseId of selectedKnowledgeBaseIds.value) {
-      await addDocumentLink(activeDocumentId.value, knowledgeBaseId)
+    for (const knowledgeBaseId of selected) {
+      if (auth.effectiveTenantId !== tenant || activeDocumentId.value !== documentId) return
+      await addDocumentLink(documentId, knowledgeBaseId)
     }
+    if (activeDocumentId.value !== documentId) return
     selectedKnowledgeBaseIds.value = []
-    const result: any = await listDocumentLinks(activeDocumentId.value)
-    links.value = result?.data || []
+    const result = await listDocumentLinks(documentId)
+    updateOpenLinks(documentId, result?.data || [])
   } catch (error: any) {
     MessagePlugin.error(error?.message || t('documentLibrary.linkFailed'))
+    if (auth.effectiveTenantId === tenant && activeDocumentId.value === documentId) void loadDocuments(true)
+  } finally {
+    if (activeDocumentId.value === documentId) linksLoading.value = false
   }
 }
 
@@ -364,8 +509,9 @@ async function downloadVersion(version: LibraryVersion) {
 
 async function restoreVersion(version: LibraryVersion) {
   try {
-    await restoreDocumentVersion(activeDocumentId.value, version.version)
-    MessagePlugin.success(t('documentLibrary.uploadSuccess'))
+    const response = await restoreDocumentVersion(activeDocumentId.value, version.version)
+    if (response.sync_failed) MessagePlugin.warning(t('documentLibrary.syncFailed'))
+    else MessagePlugin.success(t('documentLibrary.uploadSuccess'))
     await loadDocuments()
     const document = documents.value.find(item => item.id === activeDocumentId.value)
     if (document) await openVersions(document)
@@ -384,55 +530,48 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
-onMounted(() => {
+watch(storageKey, () => {
+  routing.value = undefined
+  documents.value = []
+  trash.value = []
+  directActivation.value = canManage.value = canPurge.value = false
+  tagsDialog.value = linksDialog.value = versionsDialog.value = false
+  reviewItem.value = reader.value = null
+  activeDocumentId.value = ''
   void loadDocuments()
-  void loadKnowledgeBases()
-})
+}, { flush: 'sync' })
+onMounted(() => loadDocuments())
 </script>
 
 <style scoped lang="less">
-.document-library-page { width: min(1120px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 56px; color: var(--td-text-color-primary); }
-.document-library-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
-.document-library-heading { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.document-library-icon { display: grid; width: 44px; height: 44px; place-items: center; border-radius: var(--app-radius-md); background: var(--td-brand-color-light); color: var(--td-brand-color); font-size: var(--app-text-lg); }
-.document-library-heading h1 { margin: 0; font-size: var(--app-text-2xl); font-weight: 650; }
-.document-library-heading p { margin: 7px 0 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
-.document-library-actions { display: flex; align-items: center; gap: 10px; }
-.document-library-search { width: 260px; }
-.document-library-file-input { display: none; }
-.document-library-content { min-height: 220px; }
-.document-library-list { overflow: hidden; border: 1px solid var(--td-border-level-1-color); border-radius: var(--app-radius-md); background: var(--td-bg-color-container); }
-.document-library-row { display: flex; align-items: center; gap: 15px; padding: 16px 18px; border-bottom: 1px solid var(--td-border-level-1-color); &:last-child { border-bottom: 0; } }
-.document-filetype { display: grid; flex: 0 0 42px; height: 48px; place-items: center; border-radius: var(--app-radius-sm); background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); font-size: var(--app-text-2xs); font-weight: 700; }
-.document-library-row__main { flex: 1; min-width: 0; }
-.document-library-row__title, .document-library-row__meta { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.document-library-row__title h2 { overflow: hidden; margin: 0; font-size: var(--app-text-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.document-version-pill { flex: 0 0 auto; padding: 3px 8px; border-radius: var(--app-radius-pill); background: var(--td-brand-color-light); color: var(--td-brand-color); font-size: var(--app-text-xs); }
-.document-library-row__meta { overflow: hidden; margin-top: 7px; color: var(--td-text-color-placeholder); font-size: var(--app-text-xs); white-space: nowrap; }
-.document-parse-warning { display: inline-flex; align-items: center; gap: 4px; color: var(--td-warning-color); }
-.document-tag { padding: 2px 7px; border-radius: var(--app-radius-pill); background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); }
-.document-library-empty, .document-library-loading { display: flex; min-height: 240px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--td-text-color-secondary); }
-.document-library-empty > :first-child { color: var(--td-brand-color); font-size: var(--app-text-3xl); }
-.document-library-empty strong { color: var(--td-text-color-primary); font-size: var(--app-text-lg); }
-.candidate-intro { margin: 0 0 14px; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
-.candidate-list { display: grid; gap: 9px; max-height: 440px; overflow: auto; }
-.candidate-card { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 13px; border: 1px solid var(--td-border-level-1-color); border-radius: var(--app-radius-sm); background: var(--td-bg-color-container); color: inherit; text-align: left; cursor: pointer; &:hover { border-color: var(--td-brand-color); background: var(--td-brand-color-light); } &:disabled { opacity: .65; cursor: wait; } }
-.candidate-card__icon { display: grid; flex: 0 0 34px; height: 34px; place-items: center; border-radius: var(--app-radius-sm); background: var(--td-brand-color-light); color: var(--td-brand-color); }
+.document-library-page { width:100%; height:100%; min-width:0; overflow:auto; color:var(--td-text-color-primary); background:var(--td-bg-color-container); }
+.dragging { outline: 2px dashed var(--td-brand-color); outline-offset:-4px; }
+.document-library-file-input { display:none; }
+.review-name { display:block; overflow-wrap:anywhere; }
+.document-version-pill { padding:3px 8px; border-radius:8px; background:var(--td-brand-color-light); color:var(--td-brand-color); font-size:12px; }
+.reading { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr)); gap:14px; }
+.reading section { padding:14px; border:1px solid var(--td-component-border); border-radius:9px; max-height:63vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
+.reading strong { display:block; margin-bottom:12px; }
+.reading section div { min-height:1em; }
+.reading .changed { background:var(--td-error-color-1); }
+.reading section+section .changed { background:var(--td-success-color-1); }
+.candidate-intro { margin: 14px 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
+.candidate-list { display: grid; gap: 9px; max-height: 28vh; overflow: auto; }
+.candidate-card { box-sizing:border-box; min-width:0; display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 13px; border: 1px solid var(--td-border-level-1-color); border-radius: var(--app-radius-sm); background: var(--td-bg-color-container); color: inherit; text-align: left; cursor: pointer; &:hover { border-color: var(--td-brand-color); background: var(--td-brand-color-light); } &:disabled { opacity: .65; cursor: wait; } }
+.candidate-card:has(input:checked) { border-color: var(--td-brand-color); }
 .candidate-card__body { display: grid; flex: 1; gap: 4px; min-width: 0; strong { font-size: var(--app-text-sm); } span { overflow: hidden; color: var(--td-text-color-secondary); font-size: var(--app-text-xs); text-overflow: ellipsis; white-space: nowrap; } .candidate-excerpt { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } }
 .candidate-match { flex: 0 0 auto; color: var(--td-text-color-placeholder); font-size: var(--app-text-xs); }
-.conflict-list { display: grid; gap: 10px; max-height: 460px; overflow: auto; }
-.conflict-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--td-warning-color); border-radius: var(--app-radius-sm); background: var(--td-bg-color-container); }
-.conflict-reason { color: var(--td-warning-color); font-size: var(--app-text-xs); }
-.conflict-clause { padding: 9px 10px; border-radius: var(--app-radius-xs); background: var(--td-bg-color-secondarycontainer); small { color: var(--td-text-color-placeholder); } p { margin: 5px 0 0; font-size: var(--app-text-sm); line-height: 1.5; } }
 .versions-list { display: grid; gap: 4px; }
-.version-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 7px 16px; padding: 13px 0; border-bottom: 1px solid var(--td-border-level-1-color); &:last-child { border-bottom: 0; } time { color: var(--td-text-color-placeholder); font-size: var(--app-text-xs); } }
+.version-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+.version-tools select { color:inherit; background:var(--td-bg-color-container); border:1px solid var(--td-component-border); padding:4px; }
+.audit { overflow-wrap:anywhere; font-size:12px; color:var(--td-text-color-secondary); }
+.version-row { display: grid; grid-template-columns: minmax(0,1fr); align-items: center; gap: 7px 16px; padding: 13px 0; border-bottom: 1px solid var(--td-border-level-1-color); &:last-child { border-bottom: 0; } time { color: var(--td-text-color-placeholder); font-size: var(--app-text-xs); } }
 .version-row__identity { display: flex; align-items: center; gap: 8px; }
 .version-row__file { overflow: hidden; color: var(--td-text-color-secondary); font-size: var(--app-text-xs); text-overflow: ellipsis; white-space: nowrap; }
-.version-row > :last-child { grid-column: 2; grid-row: 1 / span 2; }
+
 .versions-loading { display: grid; min-height: 150px; place-items: center; }
 .library-links-current { display: grid; gap: 7px; margin-bottom: 16px; }
 .library-link-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: var(--app-radius-xs); background: var(--td-bg-color-secondarycontainer); font-size: var(--app-text-sm); }
 .library-link-status { color: var(--td-text-color-secondary); font-size: var(--app-text-xs); &.is-failed { color: var(--td-error-color); } &.is-synced { color: var(--td-success-color); } }
 .library-links-empty { margin: 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
-@media (max-width: 760px) { .document-library-page { width: calc(100% - 32px); padding-top: 22px; } .document-library-header { align-items: stretch; flex-direction: column; } .document-library-actions { flex-wrap: wrap; } .document-library-search { flex: 1; min-width: 180px; } .document-library-row { align-items: flex-start; flex-wrap: wrap; } .document-library-row__main { flex-basis: calc(100% - 60px); } .document-library-row > .t-button { margin-left: auto; } }
 </style>

@@ -57,3 +57,17 @@ func TestConfigFromModel_Nil(t *testing.T) {
 		t.Fatalf("expected nil for nil model, got %+v", got)
 	}
 }
+
+func TestLocalRelayOrigin(t *testing.T) {
+	t.Setenv("LOCAL_CHAT_RELAY_ORIGIN", "192.0.2.2:8686")
+	for raw, want := range map[string]string{
+		"http://192.0.2.2:8686/v1":  "http://model-relay:18686/v1",
+		"http://192.0.2.2:86860/v1": "http://192.0.2.2:86860/v1",
+		"https://192.0.2.2:8686/v1": "https://192.0.2.2:8686/v1",
+	} {
+		m := &types.Model{Parameters: types.ModelParameters{BaseURL: raw}}
+		if got := ConfigFromModel(m, "", "").BaseURL; got != want || m.Parameters.BaseURL != raw {
+			t.Fatal(got)
+		}
+	}
+}

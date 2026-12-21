@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common"
+	"github.com/Tencent/WeKnora/internal/masterversion"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"os"
 )
 
 var ErrKnowledgeNotFound = errors.New("knowledge not found")
@@ -66,8 +68,63 @@ func normalizeKnowledgeTimes(knowledge *types.Knowledge) {
 func (r *knowledgeRepository) CreateKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
 	knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
 	normalizeKnowledgeTimes(knowledge)
+	if id, ok := strings.CutPrefix(knowledge.Source, "master-release:"); ok && types.IsAutomationRead(ctx) {
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var rev masterversion.Revision
+			if err := tx.Where("tenant_id=? AND knowledge_id=?", knowledge.TenantID, id).Take(&rev).Error; err != nil {
+				return err
+			}
+			h, err := masterversion.Load(tx, knowledge.TenantID, rev.KBID, id, true)
+			if err != nil {
+				return err
+			}
+			if h.Current != rev.Version {
+				return masterversion.ErrConflict
+			}
+			var original types.Knowledge
+			if err := tx.Where("tenant_id=? AND knowledge_base_id=? AND id=? AND file_hash=?", knowledge.TenantID, rev.KBID, id, rev.FileHash).Take(&original).Error; err != nil {
+				return err
+			}
+			if original.ParseStatus == types.ParseStatusDeleting {
+				return masterversion.ErrConflict
+			}
+			return tx.Create(knowledge).Error
+		})
+	}
 	err := r.db.WithContext(ctx).Create(knowledge).Error
 	return err
+}
+
+// Automation reads expose one approved original per family. Ordinary document
+// management, including inspecting earlier revisions, uses the original table.
+func (r *knowledgeRepository) automationView(ctx context.Context) *gorm.DB {
+	db := r.db.WithContext(ctx)
+	if !types.IsAutomationRead(ctx) {
+		return db
+	}
+	return masterversion.AutomationView(db, &types.Knowledge{}, os.Getenv("MASTER_KB_ID"), time.Now().UTC())
+}
+
+func (r *knowledgeRepository) markTrash(ctx context.Context, rows []*types.Knowledge) error {
+	if len(rows) == 0 || types.IsAutomationRead(ctx) {
+		return nil
+	}
+	db := r.db.WithContext(ctx)
+	if db.Dialector.Name() == "sqlite" && !db.Migrator().HasTable(&masterversion.Revision{}) {
+		return nil
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	marked, err := masterversion.DeletedIDs(db, ids)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		row.MasterTrashed = marked[row.ID]
+	}
+	return nil
 }
 
 // GetKnowledgeByID gets knowledge
@@ -77,7 +134,7 @@ func (r *knowledgeRepository) GetKnowledgeByID(
 	id string,
 ) (*types.Knowledge, error) {
 	var knowledge types.Knowledge
-	if err := r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).First(&knowledge).Error; err != nil {
+	if err := r.automationView(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).First(&knowledge).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrKnowledgeNotFound
 		}
@@ -89,7 +146,7 @@ func (r *knowledgeRepository) GetKnowledgeByID(
 // GetKnowledgeByIDOnly returns knowledge by ID without tenant filter (for permission resolution).
 func (r *knowledgeRepository) GetKnowledgeByIDOnly(ctx context.Context, id string) (*types.Knowledge, error) {
 	var knowledge types.Knowledge
-	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&knowledge).Error; err != nil {
+	if err := r.automationView(ctx).Where("id = ?", id).First(&knowledge).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrKnowledgeNotFound
 		}
@@ -103,7 +160,7 @@ func (r *knowledgeRepository) ListKnowledgeByKnowledgeBaseID(
 	ctx context.Context, tenantID uint64, kbID string,
 ) ([]*types.Knowledge, error) {
 	var knowledges []*types.Knowledge
-	if err := r.db.WithContext(ctx).Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
+	if err := r.automationView(ctx).Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
 		Order("created_at DESC").Find(&knowledges).Error; err != nil {
 		return nil, err
 	}
@@ -239,6 +296,10 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 	var knowledges []*types.Knowledge
 	var total int64
 
+	view := r.automationView(ctx)
+	if filter.MasterLibrary {
+		view = masterversion.OutsideTrash(view)
+	}
 	scope := func(q *gorm.DB) *gorm.DB {
 		return applyKnowledgeListFilter(
 			q.Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID),
@@ -246,11 +307,11 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 		)
 	}
 
-	if err := scope(r.db.WithContext(ctx).Model(&types.Knowledge{})).Count(&total).Error; err != nil {
+	if err := scope(view.Session(&gorm.Session{}).Model(&types.Knowledge{})).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	if err := scope(r.db.WithContext(ctx)).
+	if err := scope(view.Session(&gorm.Session{})).
 		Order(knowledgeListOrderClause(filter)).
 		// 相同排序值使用主键兜底，保证 OFFSET 分页顺序稳定。
 		Order("id ASC").
@@ -260,6 +321,11 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 		return nil, 0, err
 	}
 
+	if !filter.MasterLibrary {
+		if err := r.markTrash(ctx, knowledges); err != nil {
+			return nil, 0, err
+		}
+	}
 	return knowledges, total, nil
 }
 
@@ -406,12 +472,12 @@ func (r *knowledgeRepository) GetKnowledgeBatch(
 	ctx context.Context, tenantID uint64, ids []string,
 ) ([]*types.Knowledge, error) {
 	var knowledge []*types.Knowledge
-	if err := r.db.WithContext(ctx).
+	if err := r.automationView(ctx).
 		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Find(&knowledge).Error; err != nil {
 		return nil, err
 	}
-	return knowledge, nil
+	return knowledge, r.markTrash(ctx, knowledge)
 }
 
 // GetKnowledgeBatchByIDOnly gets knowledge in batch without a tenant filter.
@@ -422,10 +488,10 @@ func (r *knowledgeRepository) GetKnowledgeBatchByIDOnly(
 		return nil, nil
 	}
 	var knowledge []*types.Knowledge
-	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&knowledge).Error; err != nil {
+	if err := r.automationView(ctx).Where("id IN ?", ids).Find(&knowledge).Error; err != nil {
 		return nil, err
 	}
-	return knowledge, nil
+	return knowledge, r.markTrash(ctx, knowledge)
 }
 
 // CheckKnowledgeExists checks if knowledge already exists
@@ -1016,9 +1082,11 @@ func (r *knowledgeRepository) SearchKnowledge(
 	}
 
 	var results []KnowledgeWithKBName
-	query := r.db.WithContext(ctx).
-		Table("knowledges").
-		Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
+	source := r.db.WithContext(ctx).Table("knowledges")
+	if types.IsAutomationRead(ctx) {
+		source = r.automationView(ctx)
+	}
+	query := source.Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
 		Joins("JOIN knowledge_bases ON knowledge_bases.id = knowledges.knowledge_base_id").
 		Where("knowledges.tenant_id = ?", tenantID).
 		Where("knowledge_bases.type = ?", types.KnowledgeBaseTypeDocument).
@@ -1141,9 +1209,11 @@ func (r *knowledgeRepository) SearchKnowledgeInScopes(
 	}
 	scopeCondition := "(knowledges.tenant_id, knowledges.knowledge_base_id) IN (" + strings.Join(placeholders, ",") + ")"
 
-	query := r.db.WithContext(ctx).
-		Table("knowledges").
-		Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
+	source := r.db.WithContext(ctx).Table("knowledges")
+	if types.IsAutomationRead(ctx) {
+		source = r.automationView(ctx)
+	}
+	query := source.Select("knowledges.*, knowledge_bases.name as knowledge_base_name").
 		Joins("JOIN knowledge_bases ON knowledge_bases.id = knowledges.knowledge_base_id AND knowledge_bases.tenant_id = knowledges.tenant_id").
 		Where(scopeCondition, args...).
 		Where("knowledge_bases.type = ?", types.KnowledgeBaseTypeDocument).

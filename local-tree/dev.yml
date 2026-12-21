@@ -1,0 +1,12 @@
+# Keep the 9663 runtime and data volumes, but run the checkout's Go executable.
+services:
+  app:
+    command: ["/app/WeKnora-dev"]
+    volumes:
+      - type: bind
+        source: ${HOME}/.cache/weknora-tree-dev/WeKnora
+        target: /app/WeKnora-dev
+        read_only: true
+        bind:
+          create_host_path: false
+      - ../migrations:/app/migrations:ro
