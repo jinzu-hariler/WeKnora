@@ -103,12 +103,13 @@ test('reset stops old workspace checks before any write', async () => {
 
 test('a legacy term hit and a medium score do not block unrelated uploads', async () => {
   const q = createDocumentUploadQueue({
-    check: async f => ({ data: [{...candidate, kind: f.name === 'legacy' ? undefined : 'version', match_percent: f.name === 'legacy' ? 100 : 82 }] }),
+    check: async f => ({ data: [{...candidate, kind: f.name === 'legacy' ? undefined : 'version', match_percent: f.name === 'legacy' ? 100 : Number(f.name) }] }),
     latest: async () => 1,
     save: async () => saved,
   })
-  await q.enqueue(['legacy','medium'].map(file))
+  await q.enqueue(['legacy','79','80','82'].map(file))
   assert.equal(q.saved.value, 2)
+  assert.deepEqual(q.pending.value.map(row => row.name), ['80', '82'])
   assert.equal(q.items.value[1].warning, 'documentLibrary.activation.similar')
 })
 

@@ -39,6 +39,7 @@ type routeResult struct {
 	MediaEvidence   string `json:"media_evidence,omitempty"`
 	State           string `json:"state"`
 	Job             string `json:"job,omitempty"`
+	Queued          bool   `json:"queued,omitempty"`
 	Started         int64  `json:"started,omitempty"`
 	Advisor         int    `json:"advisor"`
 	Media           int    `json:"media"`
@@ -51,7 +52,12 @@ func decodeRoute(raw string) routeResult {
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &r)
 	}
-	if r.State == "running" && time.Now().Unix()-r.Started > int64(routeDeadline/time.Second) {
+	deadline := routeDeadline
+	if r.Queued {
+		deadline = routeQueueDeadline
+	}
+	if r.State == "running" && time.Now().Unix()-r.Started > int64(deadline/time.Second) {
+		r.Queued = false
 		r.State = "failed"
 		r.Error = "expired"
 	}
@@ -94,6 +100,7 @@ func (h *DocumentLibraryHandler) ClassifyDocument(c *gin.Context) {
 	var req struct {
 		Version int    `json:"version"`
 		Test    bool   `json:"test"`
+		Retry   bool   `json:"retry"`
 		Dismiss string `json:"dismiss"`
 	}
 	if c.ShouldBindJSON(&req) != nil || req.Version < 1 {
@@ -125,6 +132,10 @@ func (h *DocumentLibraryHandler) ClassifyDocument(c *gin.Context) {
 		c.JSON(200, gin.H{"success": true})
 		return
 	}
+	if req.Retry && (previous.State != "failed" || req.Test) {
+		revisionError(c, 409, "仅可重试失败分类")
+		return
+	}
 	if previous.classified() || previous.State == "running" {
 		c.JSON(200, gin.H{"success": true, "data": gin.H{"skipped": true, "routing": previous}})
 		return
@@ -134,13 +145,14 @@ func (h *DocumentLibraryHandler) ClassifyDocument(c *gin.Context) {
 		kind = "test"
 	}
 	var v types.DocumentLibraryVersion
-	if db.Where("tenant_id=? AND document_id=? AND version=? AND parse_status='ready'", cfg.TenantID, doc.ID, req.Version).Take(&v).Error != nil || !h.enqueueRoute(c, cfg, v, doc.Routing, false, kind) {
+	if db.Where("tenant_id=? AND document_id=? AND version=? AND parse_status='ready'", cfg.TenantID, doc.ID, req.Version).Take(&v).Error != nil || !h.enqueueRoute(c, cfg, v, doc.Routing, req.Retry && cfg.Mode == "auto" && req.Version == 1, kind) {
 		revisionError(c, 409, "分类中或文档已变化，请刷新")
 		return
 	}
 	c.JSON(202, gin.H{"success": true})
 }
 
+const routeQueueDeadline = 3 * time.Hour
 const routeDeadline = 10 * time.Minute
 
 func routeDoc(db *gorm.DB, v types.DocumentLibraryVersion, match string) *gorm.DB {
@@ -161,7 +173,7 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 		}
 		return routeDoc(db, v, previous).UpdateColumn("routing", cached.encode()).RowsAffected == 1
 	}
-	pending := routeResult{State: "running", Started: time.Now().Unix(), Job: uuid.NewString(), AdvisorID: cfg.AdvisorID, MediaID: cfg.MediaID}
+	pending := routeResult{Queued: true, State: "running", Started: time.Now().Unix(), Job: uuid.NewString(), AdvisorID: cfg.AdvisorID, MediaID: cfg.MediaID}
 	token := pending.encode()
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if routeDoc(tx, v, previous).UpdateColumn("routing", token).RowsAffected != 1 {
@@ -173,14 +185,16 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 	}
 	// Keep caller and tenant permissions, never retain multipart bodies or a response writer.
 	task := c.Copy()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), routeDeadline)
-	task.Request = c.Request.WithContext(ctx)
+	base := context.WithoutCancel(c.Request.Context())
+	task.Request = c.Request.WithContext(base)
 	task.Request.Body = nil
 	task.Request.MultipartForm = nil
 	task.Request.GetBody = nil
 	go func() {
-		defer cancel()
+		wait := time.NewTimer(routeQueueDeadline)
+		defer wait.Stop()
 		result := pending
+		result.Queued = false
 		result.State = "failed"
 		result.Error = "expired"
 		modelName := ""
@@ -194,14 +208,27 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 		select {
 		case h.routingSlots <- struct{}{}:
 			defer func() { <-h.routingSlots }()
-		case <-ctx.Done():
+		case <-wait.C:
 			return
 		}
+		wait.Stop()
+		ctx, cancel := context.WithTimeout(base, routeDeadline)
+		defer cancel()
+		task.Request = task.Request.WithContext(ctx)
 		result.Error = "stale"
-		var count int64
-		if routeDoc(h.db.WithContext(ctx), v, token).Count(&count).Error != nil || count != 1 || h.routingSettings(task) != cfg {
+		pending.Queued = false
+		pending.Started = time.Now().Unix()
+		result.Started = pending.Started
+		active := pending.encode()
+		if h.routingSettings(task) != cfg || h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if routeDoc(tx, v, token).UpdateColumn("routing", active).RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+			return tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=?", v.TenantID, pending.Job).UpdateColumn("result", active).Error
+		}) != nil {
 			return
 		}
+		token = active
 		result.Error = "read"
 		input, err := h.readStoredObject(task, v.TenantID, v.SearchTextPath)
 		if err != nil || len(input) == 0 {
@@ -293,7 +320,7 @@ func routingSample(text string) []string {
 	return lines
 }
 func (h *DocumentLibraryHandler) predictRoute(ctx context.Context, text string, cfg routingSettings, modelName *string) (routeResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 	models, err := h.models.ListModels(ctx)
 	if err != nil {

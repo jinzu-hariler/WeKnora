@@ -85,6 +85,16 @@ func TestDocumentRoutingScores(t *testing.T) {
 	require.Equal(t, "failed", decodeRoute(routeResult{State: "running", Started: 1}.encode()).State)
 }
 
+func TestDocumentRoutingQueueDeadline(t *testing.T) {
+	pending := routeResult{State: "running", Queued: true, Started: time.Now().Add(-2 * routeDeadline).Unix()}
+	require.Equal(t, "running", decodeRoute(pending.encode()).State)
+	pending.Queued = false
+	require.Equal(t, "failed", decodeRoute(pending.encode()).State)
+	pending.Queued = true
+	pending.Started = time.Now().Add(-routeQueueDeadline - time.Minute).Unix()
+	require.Equal(t, "failed", decodeRoute(pending.encode()).State)
+}
+
 func TestDocumentRoutingOnUpload(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -162,7 +172,21 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 		h.SetRouting(c)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		if mode == "manual" {
-			wait(upload("", "manual"), "")
+			manual := upload("", "manual")
+			wait(manual, "")
+			require.NoError(t, db.Model(&types.DocumentLibraryVersion{}).Where("document_id=?", manual).Updates(map[string]any{"parse_status": "parse_failed", "effective_at": nil, "search_text_path": "", "content_hash": ""}).Error)
+			require.NoError(t, db.Model(&types.DocumentLibraryDocument{}).Where("id=?", manual).Update("effective_version", 0).Error)
+			for _, status := range []int{200, 409} {
+				ctx, rec := request(manual, "")
+				ctx.Params = append(ctx.Params, gin.Param{Key: "version", Value: "1"})
+				h.ReparseDocument(ctx)
+				require.Equal(t, status, rec.Code, rec.Body.String())
+			}
+			var repaired types.DocumentLibraryDocument
+			require.NoError(t, db.Where("id=?", manual).Take(&repaired).Error)
+			require.Equal(t, 1, repaired.CurrentVersion)
+			require.Equal(t, 1, repaired.EffectiveVersion)
+			require.Empty(t, llm.started)
 		}
 	}
 	auto := upload("", "automatic")
@@ -180,6 +204,21 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 	llm.respond <- ""
 	wait(failed, "failed")
 	require.Empty(t, links(failed))
+	retry := upload("", "retry")
+	expectInput("retry")
+	llm.respond <- ""
+	wait(retry, "failed")
+	for _, status := range []int{202, 409} {
+		ctx, rec := request(retry, `{"version":1,"retry":true}`)
+		h.ClassifyDocument(ctx)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		if status == 202 {
+			expectInput("retry")
+			llm.respond <- bothRoutes
+			wait(retry, "ready")
+			require.Equal(t, []string{"a", "m"}, links(retry))
+		}
+	}
 	stale := upload("", "stale")
 	expectInput("stale")
 	require.NoError(t, db.Model(&types.DocumentLibraryDocument{}).Where("id=?", stale).Updates(map[string]any{"recycled_at": time.Now(), "routing": ""}).Error)

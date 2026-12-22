@@ -1,13 +1,15 @@
 <template>
   <div class="websearch-settings">
-    <div class="section-header">
+    <slot name="actions" :add="openAddDialog" :ready="providerTypes.length > 0" />
+    <div v-if="!embedded" class="section-header">
       <h2>{{ t('webSearchSettings.title') }}</h2>
       <p class="section-description">{{ t('webSearchSettings.description') }}</p>
     </div>
 
-    <h3 class="list-section-title">{{ t('webSearchSettings.providersTitle') }}</h3>
+    <h3 v-if="!embedded" class="list-section-title">{{ t('webSearchSettings.providersTitle') }}</h3>
 
     <!-- Provider cards keep their page-specific actions beside the provider details. -->
+    <template v-if="!embedded || expanded">
     <div v-if="providerEntities.length === 0 && !authStore.hasRole('admin')" class="empty-state">
       <t-empty :description="t('webSearchSettings.noProvidersDesc')" />
     </div>
@@ -91,6 +93,8 @@
         <span class="provider-card--add__label">{{ t('webSearchSettings.addProvider') }}</span>
       </button>
     </div>
+
+    </template>
 
     <!-- Add/Edit Drawer — 与 ModelEditorDialog / Parser / Storage 抽屉同款风格 -->
     <SettingDrawer
@@ -363,6 +367,8 @@ const chatResources = useChatResourcesStore()
 const confirmDelete = useConfirmDelete()
 
 // ===== State =====
+const props = defineProps<{embedded?: boolean; expanded?: boolean}>()
+const emit = defineEmits<{providersLoaded: [providers: WebSearchProviderEntity[]]}>()
 const providerEntities = ref<WebSearchProviderEntity[]>([])
 const providerTypes = ref<WebSearchProviderTypeInfo[]>([])
 const showAddProviderDialog = ref(false)
@@ -550,6 +556,7 @@ const loadProviderEntities = async () => {
   try {
     await chatResources.ensureWebSearchProviders(true)
     providerEntities.value = chatResources.webSearchProviders
+    emit('providersLoaded', providerEntities.value)
   } catch (error) {
     console.error('Failed to load provider entities:', error)
   }
@@ -572,7 +579,7 @@ const openAddDialog = () => {
     parameters: {
       extra_config: providerConfigDefaults(providerTypes.value[0]?.id || 'duckduckgo'),
     },
-    is_default: providerEntities.value.length === 0
+    is_default: !props.embedded && providerEntities.value.length === 0
   }
   lastTestOk.value = null
   showAddProviderDialog.value = true

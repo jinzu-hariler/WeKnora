@@ -13,6 +13,7 @@ export interface RoutingSettings {
 export interface LibraryDocument {
   link_ids?: string[]
   routing?: {
+    queued?: boolean
     job: string
     state: 'running' | 'ready' | 'link_failed' | 'failed' | 'dismissed' | 'cancelled'
     error?: string
@@ -108,6 +109,7 @@ export async function listDocumentLibrary(query = '', trash = false, offset = 0)
 export async function findDocumentCandidates(file: File, signal?: AbortSignal) {
   const form = new FormData()
   form.append('file', file)
+  form.append('include_preview', 'true')
   return postUpload('/api/v1/document-library/candidates', form, undefined, { signal })
 }
 
@@ -185,8 +187,12 @@ export function updateRouting(config: RoutingSettings) {
   return put('/api/v1/document-library/routing', config)
 }
 
-export function classifyDocument(doc: LibraryDocument, dismiss?: string, test = false) {
-  return post<{ data?: { skipped?: boolean } }>(`/api/v1/document-library/${doc.id}/classify`, {version: doc.current_version, dismiss, test})
+export function reparseDocument(id: string, version: number) {
+  return post(`/api/v1/document-library/${id}/versions/${version}/reparse`, {}, { timeout: 300000 })
+}
+
+export function classifyDocument(doc: LibraryDocument, dismiss?: string, test = false, retry = false) {
+  return post<{ data?: { skipped?: boolean } }>(`/api/v1/document-library/${doc.id}/classify`, {version: doc.current_version, dismiss, test, retry})
 }
 
 export async function addDocumentLink(documentId: string, knowledgeBaseId: string, expectedVersion?: number, recommendation?: string) {

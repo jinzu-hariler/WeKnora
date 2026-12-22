@@ -203,12 +203,16 @@ func (h *DocumentLibraryHandler) LibraryText(c *gin.Context) {
 		revisionError(c, 502, "无法读取版本正文")
 		return
 	}
+	text, truncated := libraryPreview(string(body))
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"success": true, "data": text, "truncated": truncated})
+}
+
+func libraryPreview(text string) (string, bool) {
 	const limit = 200000
-	text := string(body)
 	truncated := len(text) > limit
 	if truncated {
 		text = strings.ToValidUTF8(text[:limit], "")
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"success": true, "data": text, "truncated": truncated})
+	return text, truncated
 }

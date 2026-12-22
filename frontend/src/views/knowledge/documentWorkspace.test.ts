@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { compareParagraphs, csv, extension, folderTree, tagsFor } from './documentWorkspace'
+import { reviewRows, compareParagraphs, csv, extension, folderTree, tagsFor } from './documentWorkspace'
 import type { LibraryDocument } from '@/api/document-library'
 
 test('nested directory counts exclude similarly named siblings', () => {
@@ -22,4 +22,11 @@ test('paragraph comparison counts repeated and edited lines separately', () => {
 test('moved paragraphs are visible, and an inserted line does not flag the whole document', () => {
   assert.equal(compareParagraphs('B\nA', 'A\nB').filter(row => row.changed).length, 1)
   assert.deepEqual(compareParagraphs('A\nB\nC', 'A\nC').map(r => r.changed), [false, true, false])
+})
+
+test('review aligns insertions, changed prices and deletions', () => {
+  const rows = reviewRows('标题\n单价 100 元\n原文\n删除', '新增\n标题\n单价 120 元\n原文')
+  assert.deepEqual(rows.filter(row => row.changed).map(row => row.sides.map(s => s.change)),
+    [['','新增'],['0','2'],['删除','']])
+  assert.equal(reviewRows('相同\r\n\r\n内容','相同\n内容').some(r => r.changed),false)
 })

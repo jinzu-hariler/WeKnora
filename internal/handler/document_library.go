@@ -47,6 +47,7 @@ type documentRuleConflict struct {
 }
 
 type DocumentLibraryHandler struct {
+	web              interfaces.WebSearchService
 	models           interfaces.ModelService
 	routingSlots     chan struct{}
 	cfg              *config.Config
@@ -68,14 +69,17 @@ func NewDocumentLibraryHandler(
 	documentReader interfaces.DocumentReader,
 	kbService interfaces.KnowledgeBaseService,
 	knowledgeService interfaces.KnowledgeService,
+	web interfaces.WebSearchService,
 	models interfaces.ModelService,
 ) *DocumentLibraryHandler {
-	return &DocumentLibraryHandler{
-		models: models, routingSlots: make(chan struct{}, 2),
+	h := &DocumentLibraryHandler{
+		web: web, models: models, routingSlots: make(chan struct{}, 2),
 		cfg: cfg, db: db, fileService: fileService, tenantService: tenantService,
 		storageResolver: storageResolver, documentReader: documentReader,
 		kbService: kbService, knowledgeService: knowledgeService,
 	}
+	h.startMediaExports()
+	return h
 }
 
 type documentLibraryCandidate struct {
@@ -236,10 +240,12 @@ func (h *DocumentLibraryHandler) Candidates(c *gin.Context) {
 	rows := []documentLibraryCandidate{}
 	duplicate, err := libraryDuplicate(db, tenant, fileHash, "")
 	contentHash := ""
+	var preview string
 	if err == nil && duplicate == nil {
 		parsed, parseErr := h.readDocument(c, header.Filename, body)
 		if parseErr == nil {
 			contentHash = libraryContentHash(parsed)
+			preview = parsed
 			duplicate, err = libraryDuplicate(db, tenant, "", contentHash)
 			if err == nil && duplicate == nil {
 				rows, err = h.libraryMatches(c, header.Filename, parsed)
@@ -253,7 +259,12 @@ func (h *DocumentLibraryHandler) Candidates(c *gin.Context) {
 	if duplicate != nil {
 		rows = append(rows, *duplicate)
 	}
-	c.JSON(200, gin.H{"success": true, "data": rows, "file_hash": fileHash, "content_hash": contentHash})
+	response := gin.H{"success": true, "data": rows, "file_hash": fileHash, "content_hash": contentHash}
+	if c.PostForm("include_preview") == "true" && preview != "" && len(rows) > 0 {
+		response["preview"], response["truncated"] = libraryPreview(preview)
+		c.Header("Cache-Control", "no-store")
+	}
+	c.JSON(200, response)
 }
 
 // PossibleConflicts returns related clauses for review. Only explicit business rules can hold a release.
@@ -529,21 +540,8 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		FileSize: int64(len(body)), FileHash: fileHash, ContentHash: contentHash, ObjectPath: objectPath,
 		SearchTextPath: searchTextPath, ParseStatus: parseStatus, CreatedBy: createdBy,
 	}
-	if parseStatus == "ready" && len(businessRules(parsed)) > 0 {
-		matches, err := h.ruleCandidates(c, documentLibraryTerms(parsed), parsed, true)
-		if err != nil {
-			version.ReviewNote = "无法核对关联条款，请人工复核"
-		} else if len(matches) > 0 {
-			m := matches[0]
-			version.ReviewNote = fmt.Sprintf("%s V%d · %s", m.Title, m.Version, m.Reason)
-		}
-		if version.ReviewNote != "" {
-			version.ActivationMode = "review"
-		}
-	}
-	if parseStatus == "ready" && version.ReviewNote == "" {
-		now := time.Now().UTC()
-		version.EffectiveAt = &now
+	if parseStatus == "ready" {
+		h.prepareParsedVersion(c, &version, parsed)
 	}
 	var duplicate *documentLibraryCandidate
 	duplicateFound := errors.New("duplicate upload")
@@ -580,17 +578,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		if err := advanceLibraryVersion(tx, &document, &version, title); err != nil {
 			return err
 		}
-		indexedTerms := documentLibraryTerms(parsed)
-		if len(indexedTerms) > 0 {
-			terms := make([]types.DocumentLibraryTerm, 0)
-			for _, term := range indexedTerms {
-				terms = append(terms, types.DocumentLibraryTerm{TenantID: tenantID, DocumentID: document.ID, Version: versionNumber, Term: term})
-			}
-			if err := tx.CreateInBatches(&terms, 200).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return indexLibraryText(tx, version, parsed)
 	})
 	if txErr != nil {
 		_ = storage.DeleteFile(c.Request.Context(), objectPath)
@@ -1050,8 +1038,9 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 		return
 	}
 	nextVersion := document.CurrentVersion + 1
-	objectPath, err := storage.CopyFile(c.Request.Context(), source.ObjectPath, tenantID,
-		fmt.Sprintf("doclib-%s-v%d-%s", uuid.NewString(), nextVersion, filepath.Base(source.FileName)))
+	// The catalog stores the copy owner in resource_bindings.owner_id (64 characters).
+	versionID := uuid.NewString()
+	objectPath, err := storage.CopyFile(c.Request.Context(), source.ObjectPath, tenantID, versionID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "历史版本恢复失败"})
 		return
@@ -1060,7 +1049,7 @@ func (h *DocumentLibraryHandler) Restore(c *gin.Context) {
 	createdBy, _ := userID.(string)
 	now := time.Now().UTC()
 	restored := types.DocumentLibraryVersion{EffectiveAt: &now,
-		ID: uuid.NewString(), DocumentID: document.ID, TenantID: tenantID, Version: nextVersion,
+		ID: versionID, DocumentID: document.ID, TenantID: tenantID, Version: nextVersion,
 		FileName: source.FileName, FileType: source.FileType, FileSize: source.FileSize,
 		FileHash: source.FileHash, ContentHash: source.ContentHash, ObjectPath: objectPath, SearchTextPath: source.SearchTextPath,
 		ParseStatus: source.ParseStatus, CreatedBy: createdBy,
@@ -1191,4 +1180,107 @@ func excerpt(content string, maxRunes int) string {
 		return content
 	}
 	return string(runes[:maxRunes]) + "…"
+}
+
+func (h *DocumentLibraryHandler) prepareParsedVersion(c *gin.Context, version *types.DocumentLibraryVersion, parsed string) {
+	if len(businessRules(parsed)) > 0 {
+		matches, err := h.ruleCandidates(c, documentLibraryTerms(parsed), parsed, true)
+		if err != nil {
+			version.ReviewNote = "无法核对关联条款，请人工复核"
+		} else if len(matches) > 0 {
+			m := matches[0]
+			version.ReviewNote = fmt.Sprintf("%s V%d · %s", m.Title, m.Version, m.Reason)
+		}
+		if version.ReviewNote != "" {
+			version.ActivationMode = "review"
+		}
+	}
+	if version.ReviewNote == "" {
+		now := time.Now().UTC()
+		version.EffectiveAt = &now
+	}
+}
+func indexLibraryText(tx *gorm.DB, v types.DocumentLibraryVersion, parsed string) error {
+	tenantID, versionNumber := v.TenantID, v.Version
+	indexedTerms := documentLibraryTerms(parsed)
+	if len(indexedTerms) > 0 {
+		terms := make([]types.DocumentLibraryTerm, 0)
+		for _, term := range indexedTerms {
+			terms = append(terms, types.DocumentLibraryTerm{TenantID: tenantID, DocumentID: v.DocumentID, Version: versionNumber, Term: term})
+		}
+		if err := tx.CreateInBatches(&terms, 200).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReparseDocument only repairs the current failed version. Never replace the source or append a revision.
+func (h *DocumentLibraryHandler) ReparseDocument(c *gin.Context) {
+	if !libraryEditor(c) {
+		revisionError(c, 403, "没有重新解析权限")
+		return
+	}
+	tenant := documentLibraryTenant(c)
+	n, err := strconv.Atoi(c.Param("version"))
+	ctx := c.Request.Context()
+	db := h.db.WithContext(ctx)
+	var v types.DocumentLibraryVersion
+	if err != nil || n < 1 || libraryVersions(db, tenant).Select("v.*").Where("v.document_id=? AND v.version=? AND d.current_version=v.version AND v.parse_status='parse_failed'", c.Param("id"), n).Take(&v).Error != nil {
+		revisionError(c, 409, "仅可重试当前解析失败的版本")
+		return
+	}
+	body, err := h.readStoredObject(c, tenant, v.ObjectPath)
+	if err != nil || len(body) > maxDocumentLibraryUploadSize || libraryHash(body) != v.FileHash {
+		revisionError(c, 409, "原件读取或校验失败")
+		return
+	}
+	parsed, err := h.readDocument(c, v.FileName, body)
+	if err != nil {
+		revisionError(c, 502, "解析服务读取失败，请检查大小限制和服务状态")
+		return
+	}
+	if strings.TrimSpace(parsed) == "" {
+		revisionError(c, 422, "未提取到正文，请检查原件或使用 OCR")
+		return
+	}
+	storage, err := documentLibraryFileService(c, tenant, "", h.fileService, h.tenantService, h.storageResolver)
+	if err != nil {
+		revisionError(c, 502, "无法连接文档存储")
+		return
+	}
+	v.SearchTextPath, err = storage.SaveBytes(ctx, []byte(parsed), tenant, fmt.Sprintf("doclib-%s-v%d-search.txt", uuid.NewString(), n), false)
+	if err != nil {
+		revisionError(c, 502, "文档检索文本保存失败")
+		return
+	}
+	v.ParseStatus = "ready"
+	v.ContentHash = libraryContentHash(parsed)
+	h.prepareParsedVersion(c, &v, parsed)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{"updated_at": time.Now().UTC(), "routing": "", "revision": gorm.Expr("revision+1")}
+		if v.EffectiveAt != nil {
+			updates["effective_version"] = n
+		}
+		if tx.Model(&types.DocumentLibraryDocument{}).Where("tenant_id=? AND id=? AND current_version=? AND recycled_at IS NULL", tenant, v.DocumentID, n).Updates(updates).RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		if tx.Model(&v).Where("tenant_id=? AND parse_status='parse_failed'", tenant).Select("SearchTextPath", "ContentHash", "ParseStatus", "ReviewNote", "ActivationMode", "EffectiveAt").Updates(&v).RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Where("tenant_id=? AND document_id=? AND version=?", tenant, v.DocumentID, n).Delete(&types.DocumentLibraryTerm{}).Error; err != nil {
+			return err
+		}
+		return indexLibraryText(tx, v, parsed)
+	})
+	if err != nil {
+		_ = storage.DeleteFile(context.WithoutCancel(ctx), v.SearchTextPath)
+		revisionError(c, 409, "解析结果未保存，请刷新后检查版本")
+		return
+	}
+	if n > 1 && v.EffectiveAt != nil {
+		h.syncLinkedKnowledgeBases(c, v.DocumentID, n, body, v.FileName)
+	}
+	h.routeUpload(c, v, n == 1)
+	c.JSON(200, gin.H{"success": true, "review": v.ReviewNote != ""})
 }

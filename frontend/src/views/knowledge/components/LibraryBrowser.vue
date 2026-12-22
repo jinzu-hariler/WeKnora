@@ -53,7 +53,7 @@
       </nav>
       <section class="center">
         <div class="heading">
-          <h2>{{ heading }}</h2><span class="number">{{ filtered.length }}</span>
+          <h2>{{ heading }}</h2><span class="number">{{ filtered.length + (scope === 'issues' ? pendingCount : 0) }}</span>
           <div class="spacer"/>
           <DocumentRouting v-if="!bin && editable && routing?.mode" ref="routerPanel" :config="routing" :admin="admin"
             :batch="checked.length ? checked : filtered" @refresh="emit('routed')" @links="doc => emit('links', doc)" />
@@ -67,7 +67,8 @@
           :aria-pressed="scope === 'review'" @click="selectView(scope === 'review' ? 'all' : 'review')">
           <t-icon name="filter" />{{ r('pending') }} · {{ reviewCount }}<t-icon v-if="scope === 'review'" name="close" />
         </button>
-        <div class="tools">
+        <slot v-if="scope === 'issues' && pendingCount" name="pending"/>
+        <div v-show="scope !== 'issues' || !pendingCount || docs.some(problem)" class="tools">
           <t-input v-model="query" clearable class="search" :placeholder="w('find')" :aria-label="w('find')">
             <template #prefix-icon><t-icon name="search" /></template>
           </t-input>
@@ -89,7 +90,7 @@
           <button v-if="bin && canPurge" class="danger" @click="ask('purge',checked)">{{ t('documentLibrary.bin.purge') }}</button>
           <button @click="ids=[]">{{ t('knowledgeBase.clearSelection') }}</button>
         </div>
-        <div v-if="failed || loading || !filtered.length" class="blank">
+        <div v-if="failed || loading || !filtered.length" v-show="failed || loading || scope !== 'issues' || !pendingCount || docs.some(problem)" class="blank">
           <t-loading v-if="loading"/>
           <template v-else>
             <t-icon :name="failed ? 'error-circle' : 'folder-open'" size="42px"/>
@@ -251,6 +252,7 @@ import type { RoutingSettings } from '@/api/document-library'
 import DocumentFileIcon from './DocumentFileIcon.vue'
 
 const props = defineProps<{
+  pendingCount: number
   routing?: RoutingSettings; admin: boolean; docs: Doc[]; trash: Doc[]; loading: boolean; failed: boolean; editable: boolean
   legacy: boolean; canManage: boolean; canPurge: boolean; storageKey: string
 }>()
@@ -294,6 +296,7 @@ const enabled = computed(() => props.editable && !!props.routing?.mode && props.
 const reviewCount = computed(() => enabled.value ? props.docs.filter(d => needsReview(d,props.routing!)).length : 0)
 function routeLabel(doc: Doc) {
   const state = doc.routing?.state
+  if (state === 'running' && doc.routing?.queued) return r('waitingSlot')
   if (state === 'failed' || state === 'running') return r(state)
   const names = recommendations(doc,props.routing!).map(item => (item.name === 'media' ? r('media') : item.name)+' '+item.score+'%')
   return names.length ? (state === 'link_failed' ? r('linkFailed') : r('suggest'))+' · '+names.join(' + ') : r('uncertain')
@@ -344,7 +347,7 @@ const groups = computed(()=>[
   ['recent','time',props.docs.filter(d=>recent.value.includes(d.id)).length],
   ['favorite','star',props.docs.filter(d=>starred.value.includes(d.id)).length],
   ['multi','history',props.docs.filter(d=>d.current_version>1).length],
-  ['issues','error-circle',props.docs.filter(problem).length],
+  ['issues','error-circle',props.docs.filter(problem).length + props.pendingCount],
 ].map(([key,icon,count])=>({key:String(key),icon:String(icon),label:w(String(key)),count})))
 const heading = computed(()=> scope.value==='review'?r('pending'):bin.value?t('documentLibrary.bin.title'):folder.value || groups.value.find(g=>g.key===scope.value)?.label)
 const folders = computed(()=>folderTree(props.docs))

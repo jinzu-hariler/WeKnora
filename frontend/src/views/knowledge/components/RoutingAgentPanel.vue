@@ -1,5 +1,5 @@
 <template>
-  <t-button size="small" variant="text" theme="default" :title="r('agent')" @click="open">
+  <t-button v-if="!embedded" size="small" variant="text" theme="default" :title="r('agent')" @click="open">
     <template #icon><t-icon name="setting" /></template>{{ mode ? r(mode) : r('agent') }}
   </t-button>
   <t-dialog v-model:visible="visible" :header="r('agent')" :footer="false" width="min(780px, 96vw)" @close="stop">
@@ -88,7 +88,8 @@ import { getRoutingAgent, classifyDocument, listDocumentLibrary, updateRouting,
   type RoutingAgent, type RoutingSettings, type LibraryDocument } from '@/api/document-library'
 import { canClassify } from '../documentRouting'
 
-defineProps<{mode?: string}>()
+defineProps<{mode?: string;embedded?:boolean}>()
+defineExpose({open})
 const emit = defineEmits<{refresh:[]}>()
 const {t} = useI18n()
 const r = (k:string) => t('documentLibrary.routing.'+k)
@@ -132,14 +133,14 @@ async function request(fn: (token:number)=>Promise<void>){
     if(token===generation) busy.value=false
   }
 }
-function open(){
+function open(initial:unknown="settings"){
   stop()
   tab.value='settings'
   visible.value=true
   agent.value=undefined
   selected.value=''
   docs.value=[]
-  void history(0,true)
+  void history(0,true).then(()=>{if(visible.value && (initial==="test"||initial==="history"))tab.value=initial})
 }
 function history(next:number,init=false){
   return request(async token=>{

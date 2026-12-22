@@ -33,7 +33,7 @@ export function csv(rows: (string | number)[][]) {
 
 // Pair equal occurrences and retain their longest increasing subsequence.
 // This catches reordered paragraphs without a quadratic comparison matrix.
-export function compareParagraphs(source: string, other: string) {
+export function compareParagraphs(source: string, other: string, matches?: Map<number, number>) {
   const lines = source.split('\n')
   const positions = new Map<string, number[]>()
   const reference = other.split('\n')
@@ -47,6 +47,7 @@ export function compareParagraphs(source: string, other: string) {
   const tails: number[] = []
   const endLines: number[] = []
   const previous: number[] = []
+  const targets: number[] = []
   const rows = lines.map((text, i) => {
     const key = text.trim()
     const index = positions.get(key)?.pop()
@@ -57,12 +58,54 @@ export function compareParagraphs(source: string, other: string) {
         if (tails[mid] < index) lo = mid + 1
         else hi = mid
       }
+      targets[i] = index
       tails[lo] = index
       previous[i] = lo ? endLines[lo - 1] : -1
       endLines[lo] = i
     }
     return { text, changed: !!key }
   })
-  for (let i = endLines.at(-1) ?? -1; i >= 0; i = previous[i]) rows[i].changed = false
+  for (let i = endLines.at(-1) ?? -1; i >= 0; i = previous[i]) {
+    rows[i].changed = false
+    matches?.set(i, targets[i])
+  }
+  return rows
+}
+
+// Use one set of anchors so repeated and moved paragraphs align on both sides.
+export function reviewRows(before: string, after: string) {
+  const clean = (s: string) => s.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const left = clean(before)
+  const right = clean(after)
+  const anchors = new Map<number, number>()
+  compareParagraphs(left.join('\n'), right.join('\n'), anchors)
+  anchors.set(left.length, right.length)
+  const rows = []
+  let a = 0, b = 0
+  for (let i = 0; i <= left.length; i++) {
+    const j = anchors.get(i)
+    if (j === undefined) continue
+    while (a < i || b < j) {
+      const oldLine = a < i ? left[a++] : ''
+      const newLine = b < j ? right[b++] : ''
+      const x = Array.from(oldLine), y = Array.from(newLine)
+      let start = 0, end = 0
+      const limit = Math.min(x.length, y.length)
+      while (start < limit && x[start] === y[start]) start++
+      while (end < limit - start && x[x.length-1-end] === y[y.length-1-end]) end++
+      const split = (line: string[]) => ({
+        prefix: line.slice(0,start).join(''),
+        change: line.slice(start,line.length-end).join(''),
+        suffix: line.slice(line.length-end).join(''),
+      })
+      rows.push({ changed: true, sides: [split(x), split(y)] })
+    }
+    if (i < left.length) {
+      const line = {prefix:left[i], change:'', suffix:''}
+      rows.push({changed:false, sides:[line,line]})
+    }
+    a = i + 1
+    b = j + 1
+  }
   return rows
 }

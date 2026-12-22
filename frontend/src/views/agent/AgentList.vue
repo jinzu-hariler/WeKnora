@@ -11,7 +11,7 @@
             <div class="header-actions" :class="{ 'header-actions-lite': authStore.isLiteMode }" style="--wails-draggable: no-drag">
               <ResourceListToolbar v-if="authStore.isLiteMode" hide-scopes v-model="spaceSelection" v-model:query="keyword" />
               <ResourceSortControl v-model="selectedResourceSort" />
-              <RoutingAgentPanel v-if="authStore.hasRole('admin')" :key="String(authStore.effectiveTenantId)" />
+
               <t-tooltip v-if="authStore.hasRole('contributor')" :content="$t('agent.createAgent')" placement="bottom">
                 <t-button variant="text" theme="default" size="small" class="header-action-btn"
                   data-guide="agent-list-create" style="--wails-draggable: no-drag" @click="handleCreateAgent">
@@ -36,11 +36,12 @@
           <p class="header-subtitle" style="--wails-draggable: drag">{{ $t('agent.subtitle') }}</p>
         </div>
       </div>
-      <ResourceListToolbar v-if="!authStore.isLiteMode" v-model="spaceSelection" v-model:query="keyword" :count-all="allAgentsCount"
-      :count-mine="agents.length" :count-by-org="effectiveSharedCountByOrg" :count-favorites="agentFavoritesCount"
+      <ResourceListToolbar v-if="!authStore.isLiteMode" v-model="spaceSelection" v-model:query="keyword" :count-all="allAgentsCount + businessCount"
+      :count-mine="agents.length + businessCount" :count-by-org="effectiveSharedCountByOrg" :count-favorites="agentFavoritesCount"
       :count-recents="agentRecentsCount" />
       <div class="agent-list-main">
-        <EmptyState v-if="keyword.trim() && !(loading || spaceAgentsLoading) && visibleResultCount === 0" icon="search"
+        <BusinessAgents v-if="businessMatches.length" :key="String(authStore.effectiveTenantId)" :matches="businessMatches" />
+        <EmptyState v-if="keyword.trim() && !(loading || spaceAgentsLoading) && visibleResultCount === 0 && !businessMatches.length" icon="search"
           :title="$t('common.noResult')">
           <t-button variant="outline" @click="keyword = ''">{{ $t('common.clear') }}</t-button>
         </EmptyState>
@@ -572,7 +573,7 @@
         </div>
 
         <!-- 空状态：全部（保留创建 CTA） -->
-        <EmptyState v-if="!keyword.trim() && spaceSelection === 'all' && filteredAgents.length === 0 && !loading" :title="$t('agent.empty.title')"
+        <EmptyState v-if="!keyword.trim() && spaceSelection === 'all' && filteredAgents.length === 0 && !businessMatches.length && !loading" :title="$t('agent.empty.title')"
           :description="$t('agent.empty.description')">
           <template #icon><ResourceIcon type="agent" :size="32" /></template>
           <t-button v-if="authStore.hasRole('contributor')" theme="primary" class="agent-create-btn"
@@ -736,7 +737,7 @@
 </template>
 
 <script setup lang="ts">
-import RoutingAgentPanel from '../knowledge/components/RoutingAgentPanel.vue'
+import BusinessAgents from './BusinessAgents.vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { agentUsesMcp } from '../../utils/agentMcp'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -784,6 +785,9 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const businessCount = computed(() => authStore.hasRole('admin') && !authStore.isLiteMode ? 2 : 0)
+const businessMatches = computed(() => businessCount.value && ['all','mine'].includes(spaceSelection.value)
+  ? ['routing','media'].filter(k => [t('documentLibrary.business.group'), t('documentLibrary.business.'+k), t('documentLibrary.business.'+k+'Desc')].join(' ').toLowerCase().includes(keyword.value.trim().toLowerCase())) : [])
 const assistantStore = useAssistantStore()
 const assistantCreateVisible = ref(false)
 const uiStore = useUIStore()

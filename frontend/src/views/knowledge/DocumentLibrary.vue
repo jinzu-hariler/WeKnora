@@ -1,10 +1,11 @@
 <template>
   <main class="document-library-page" :class="{ dragging }" @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
-    <LibraryBrowser :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
+    <LibraryBrowser :pending-count="editable ? queue.pending.length : 0" :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
       :legacy="legacy" :loading="loading" :failed="loadFailed" :editable="editable" :can-manage="canManage" :can-purge="canPurge"
       :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @tags="openTags" @history="openVersions" @links="openLinks"
-      @read="doc => readVersion(doc.id, doc.current_version)">
+      @read="doc => readVersion(doc.id, doc.current_version, undefined, doc.file_name)">
       <template v-if="editable && directActivation" #upload>
+        <MediaExports v-if="routing?.media_id" :kb="routing.media_id" />
         <t-button theme="default" variant="outline" @click="folderInput?.click()">
           <template #icon><t-icon name="folder-open" /></template>
           {{ t('upload.uploadFolder') }}
@@ -16,6 +17,17 @@
         <input ref="fileInput" class="document-library-file-input" type="file" multiple @change="onFileSelected">
         <input ref="folderInput" class="document-library-file-input" type="file" webkitdirectory multiple @change="onFileSelected">
       </template>
+      <template #pending>
+        <section class="pending-list">
+          <div v-for="item in queue.pending" :key="item.id">
+            <t-icon name="file-search" />
+            <strong>{{ item.name }}</strong>
+            <span v-if="item.candidates[0]?.match_percent">{{ a('similarity') }} {{ item.candidates[0].match_percent }}%</span>
+            <t-button size="small" variant="outline" @click="openReview(item)">{{ t('documentLibrary.batch.review') }}</t-button>
+            <t-button size="small" theme="default" variant="text" @click="queue.skip(item)">{{ t('documentLibrary.batch.skip') }}</t-button>
+          </div>
+        </section>
+      </template>
       <template v-if="editable" #queue>
         <t-alert v-if="!directActivation && !loading && !loadFailed" theme="warning" :message="a('upgrade')" />
         <DocumentUploadBatch v-if="directActivation" @review="openReview" />
@@ -25,6 +37,9 @@
     <t-dialog v-if="reader" :visible="true" :header="reader.compare ? t('documentLibrary.desk.compare') : t('documentLibrary.desk.preview')"
       :footer="false" width="min(1080px, 94vw)" @close="reader=null">
       <t-loading v-if="reader.loading" />
+      <div v-else-if="reader.pdf && !reader.failed" style="height:65vh">
+        <PdfSourceViewer :data="reader.pdf" :file-name="reader.name" @error="reader && (reader.failed=true)" />
+      </div>
       <t-alert v-else-if="reader.failed" theme="warning" :message="t('documentLibrary.desk.noText')" />
       <template v-else>
         <t-alert v-if="reader.truncated" theme="warning" :message="t('documentLibrary.desk.truncated')" />
@@ -39,20 +54,24 @@
     </t-dialog>
 
     <t-dialog v-if="reviewItem" :visible="true" :header="t('documentLibrary.batch.review')"
-      :confirm-btn="versionOf ? t('documentLibrary.useCandidate') : t('documentLibrary.createNew')"
-      :cancel-btn="t('documentLibrary.cancel')" width="min(720px, 92vw)" :close-on-overlay-click="false"
-      @close="reviewItem = null" @cancel="reviewItem = null" @confirm="confirmReview">
-      <strong class="review-name">{{ reviewItem.name }}</strong>
+      width="min(1120px, 96vw)" top="5vh" :close-on-overlay-click="false" @close="reviewItem = null">
+      <template #footer>
+        <div class="review-actions">
+          <t-button theme="default" variant="text" @click="reviewItem = null">{{ t('documentLibrary.cancel') }}</t-button>
+          <t-button theme="default" variant="outline" @click="confirmReview('new')">{{ t('documentLibrary.createNew') }}</t-button>
+          <t-button v-if="versionOf" theme="primary" @click="confirmReview('version')">
+            {{ t('documentLibrary.useCandidate') }} · V{{ versionOf.version + 1 }}
+          </t-button>
+        </div>
+      </template>
+      <UploadComparison v-if="reviewItem.candidates.length" :item="reviewItem" :target="versionOf" />
+      <strong v-else class="review-name">{{ reviewItem.name }}</strong>
       <t-alert v-if="reviewItem.warning" theme="warning" :message="t(reviewItem.warning) + (reviewItem.relatedName ? ' · ' + reviewItem.relatedName : '')" />
       <template v-if="reviewItem.candidates.length">
         <p class="candidate-intro">{{ t('documentLibrary.candidateHint') }}</p>
         <div class="candidate-list">
-          <label class="candidate-card">
-            <input v-model="versionOf" type="radio" name="target" :value="null">
-            {{ t('documentLibrary.createNew') }}
-          </label>
           <label v-for="candidate in reviewItem.candidates" :key="candidate.document_id" class="candidate-card">
-            <input v-model="versionOf" type="radio" name="target" :value="candidate">
+            <input v-model="targetID" type="radio" name="target" :value="candidate.document_id">
             <span class="candidate-card__body">
               <strong>{{ candidate.title }}</strong>
               <span>{{ t('documentLibrary.version', { version: candidate.version }) }} · {{ candidate.file_name }}
@@ -115,10 +134,11 @@
           <div class="version-row__file">{{ version.file_name }} · {{ formatSize(version.file_size) }}</div>
           <time>{{ formatDate(version.created_at) }}</time>
           <div v-if="version.effective_at" class="audit">{{ a('activated') }} · {{ formatDate(version.effective_at) }}</div>
+          <t-button v-if="editable && !legacy && version.version===activeVersion && version.parse_status==='parse_failed'" size="small" :loading="reparsing" @click="reparse(activeDocumentId,version.version)">{{ t('documentLibrary.routing.reparseFile') }}</t-button>
           <div v-if="version.parse_status === 'parse_failed'" class="audit">{{ t('documentLibrary.parseFailed') }}</div>
           <t-alert v-if="version.review_note" theme="warning" style="white-space:pre-wrap;overflow-wrap:anywhere" :message="version.review_note"/>
           <div class="version-tools">
-          <t-button v-if="!legacy" variant="text" size="small" @click="readVersion(activeDocumentId,version.version)">{{ t('documentLibrary.desk.preview') }}</t-button>
+          <t-button v-if="!legacy" variant="text" size="small" @click="readVersion(activeDocumentId,version.version,undefined,version.file_name)">{{ t('documentLibrary.desk.preview') }}</t-button>
           <t-button variant="text" size="small" @click="downloadVersion(version)">
             <t-icon name="download" /> {{ $t('documentLibrary.download') }}
           </t-button>
@@ -143,11 +163,15 @@ import { useAuthStore } from '@/stores/auth'
 import { useDocumentUploads } from '@/stores/documentUploads'
 import type { DocumentUpload } from '@/stores/documentUploadQueue'
 import { collectDroppedFiles } from '../platform/collectDroppedFiles'
+import { defineAsyncComponent } from 'vue'
+const PdfSourceViewer = defineAsyncComponent(() => import('@/components/source-preview/PdfSourceViewer.vue'))
+import MediaExports from './components/MediaExports.vue'
 import LibraryBrowser from './components/LibraryBrowser.vue'
 import { tagsFor, compareParagraphs } from './documentWorkspace'
+import UploadComparison from './components/UploadComparison.vue'
 import DocumentUploadBatch from './components/DocumentUploadBatch.vue'
 import {
-  type RoutingSettings, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText, listDocumentLibrary, listDocumentLinks,
+  reparseDocument, type RoutingSettings, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText, listDocumentLibrary, listDocumentLinks,
   listDocumentVersions, restoreDocumentVersion, updateDocumentTags,
   type LibraryCandidate, type LibraryDocument, type LibraryLink, type LibraryVersion,
 } from '@/api/document-library'
@@ -175,14 +199,33 @@ const directActivation = ref(false)
 const canManage = ref(false)
 const canPurge = ref(false)
 const trash = ref<LibraryDocument[]>([])
+const reparsing = ref(false)
+async function reparse(id: string, version: number) {
+  if (reparsing.value) return
+  reparsing.value = true
+  try {
+    await reparseDocument(id,version)
+    await loadDocuments(true)
+    const doc = documents.value.find(item => item.id === id)
+    if (doc && activeDocumentId.value === id && versionsDialog.value) await openVersions(doc)
+  } catch (error: any) {
+    MessagePlugin.error(error?.message || t('documentLibrary.parseFailed'))
+  } finally { reparsing.value = false }
+}
 const reader = ref<{
   loading: boolean; failed: boolean; truncated: boolean; compare: boolean
+  pdf?: ArrayBuffer; name?: string
   panes: { version: number; lines: ReturnType<typeof compareParagraphs> }[]
 } | null>(null)
-async function readVersion(id:string, version:number, previous?:number) {
+async function readVersion(id:string, version:number, previous?:number, name?: string) {
   reader.value = { loading: true, failed: false, truncated: false, compare: !!previous, panes: [] }
   const current = reader.value
   try {
+    if (!previous && name && /\.pdf$/i.test(name)) {
+      current.name = name
+      current.pdf = await (await downloadDocumentVersion(id,version)).arrayBuffer()
+      return
+    }
     const numbers = previous ? [previous,version] : [version]
     const results = await Promise.all(numbers.map(n => libraryVersionText(id,n)))
     current.truncated = results.some(r=>r.truncated)
@@ -198,7 +241,8 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const folderInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const reviewItem = ref<DocumentUpload | null>(null)
-const versionOf = ref<LibraryCandidate | null>(null)
+const targetID = ref('')
+const versionOf = computed(() => reviewItem.value?.candidates.find(c => c.document_id === targetID.value) ?? null)
 const versionsDialog = ref(false)
 const tagsDialog = ref(false)
 const tagsInput = ref('')
@@ -316,20 +360,22 @@ async function dropFiles(event: DragEvent) {
 }
 
 function openReview(item: DocumentUpload) {
-  versionOf.value = item.revisionTarget ?? null
+  targetID.value = item.revisionTarget?.document_id ?? item.candidates[0]?.document_id ?? ''
   reviewItem.value = item
 }
 
-function confirmReview() {
+function confirmReview(action: 'new' | 'version') {
+  const target = action === 'version' ? versionOf.value : undefined
+  if (target === null) return
   if (reviewItem.value && editable.value && directActivation.value) {
-    void queue.resolve(reviewItem.value, versionOf.value ?? undefined)
+    void queue.resolve(reviewItem.value, target)
   }
   reviewItem.value = null
 }
 
 watch([() => auth.user?.id, () => auth.effectiveTenantId, editable], () => {
   reviewItem.value = null
-  versionOf.value = null
+  targetID.value = ''
   dragging.value = false
 })
 
@@ -554,6 +600,7 @@ onMounted(() => loadDocuments())
 .document-library-page { width:100%; height:100%; min-width:0; overflow:auto; color:var(--td-text-color-primary); background:var(--td-bg-color-container); }
 .dragging { outline: 2px dashed var(--td-brand-color); outline-offset:-4px; }
 .document-library-file-input { display:none; }
+.review-actions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .review-name { display:block; overflow-wrap:anywhere; }
 .document-version-pill { padding:3px 8px; border-radius:8px; background:var(--td-brand-color-light); color:var(--td-brand-color); font-size:12px; }
 .reading { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr)); gap:14px; }
@@ -562,8 +609,13 @@ onMounted(() => loadDocuments())
 .reading section div { min-height:1em; }
 .reading .changed { background:var(--td-error-color-1); }
 .reading section+section .changed { background:var(--td-success-color-1); }
+.pending-list {margin:16px 0; max-height:38vh; overflow:auto; border:1px solid var(--td-component-border);border-radius:8px}
+.pending-list div {display:flex;gap:10px;align-items:center;padding:12px;flex-wrap:wrap}
+.pending-list div+div {border-top:1px solid var(--td-component-border)}
+.pending-list strong {flex:1;min-width:140px;overflow-wrap:anywhere}
+.pending-list span {color:var(--td-warning-color);font-size:12px}
 .candidate-intro { margin: 14px 0; color: var(--td-text-color-secondary); font-size: var(--app-text-sm); }
-.candidate-list { display: grid; gap: 9px; max-height: 28vh; overflow: auto; }
+.candidate-list { display: grid; gap: 9px; max-height: 19vh; overflow: auto; }
 .candidate-card { box-sizing:border-box; min-width:0; display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 13px; border: 1px solid var(--td-border-level-1-color); border-radius: var(--app-radius-sm); background: var(--td-bg-color-container); color: inherit; text-align: left; cursor: pointer; &:hover { border-color: var(--td-brand-color); background: var(--td-brand-color-light); } &:disabled { opacity: .65; cursor: wait; } }
 .candidate-card:has(input:checked) { border-color: var(--td-brand-color); }
 .candidate-card__body { display: grid; flex: 1; gap: 4px; min-width: 0; strong { font-size: var(--app-text-sm); } span { overflow: hidden; color: var(--td-text-color-secondary); font-size: var(--app-text-xs); text-overflow: ellipsis; white-space: nowrap; } .candidate-excerpt { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } }

@@ -69,6 +69,15 @@ func TestLibrarySimilarity(t *testing.T) {
 	require.Less(t, libraryScore("报价_V2.docx", "报价.doc", "无关内容", "一份其它的稿件"), 75)
 }
 
+type libraryCatalogFiles struct{ interfaces.FileService }
+
+func (s libraryCatalogFiles) CopyFile(ctx context.Context, src string, tenant uint64, owner string) (string, error) {
+	if len([]rune(owner)) > 64 {
+		return "", fmt.Errorf("resource owner exceeds varchar(64)")
+	}
+	return s.FileService.CopyFile(ctx, src, tenant, owner)
+}
+
 func TestLibraryDirectActivationAndSync(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -76,7 +85,7 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
 	require.NoError(t, db.AutoMigrate(&types.DocumentLibraryDocument{}, &types.DocumentLibraryVersion{}, &types.DocumentLibraryTerm{}, &types.DocumentLibraryLink{}, &types.Knowledge{}))
-	h := &DocumentLibraryHandler{db: db, fileService: filesvc.NewLocalFileService(t.TempDir(), ""), tenantService: libraryTestTenants{}}
+	h := &DocumentLibraryHandler{db: db, fileService: libraryCatalogFiles{filesvc.NewLocalFileService(t.TempDir(), "")}, tenantService: libraryTestTenants{}}
 	admin, editor := types.TenantRoleAdmin, types.TenantRoleContributor
 	docID := ""
 	makeContext := func(tenant uint64, role types.TenantRole, version int, payload string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -98,6 +107,7 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 		_, e = part.Write([]byte(text))
 		require.NoError(t, e)
 		require.NoError(t, mw.WriteField("confirm_content", confirm))
+		require.NoError(t, mw.WriteField("include_preview", "true"))
 		require.NoError(t, mw.Close())
 		c.Request = httptest.NewRequest("POST", "/", &buf).WithContext(c.Request.Context())
 		c.Request.Header.Set("Content-Type", mw.FormDataContentType())
@@ -110,7 +120,8 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 		return w.Body.String()
 	}
 	original := strings.Repeat("营销计划模板可参考海外市场周报月报营销推广，你需要的模板都在这。", 6) + "2022年必看"
-	first := upload(false, "营销.txt", original, "", 1)
+	longName := strings.Repeat("海外营销白皮书", 8) + ".txt"
+	first := upload(false, longName, original, "", 1)
 	var saved struct {
 		Data struct{ Document types.DocumentLibraryDocument }
 	}
@@ -133,6 +144,8 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 		require.Equal(t, latest, d.CurrentVersion)
 		require.Equal(t, effective, d.EffectiveVersion)
 	}
+	verify(1, 1)
+	require.Contains(t, upload(true, "copy.txt", original+"  ", "", 1), `"preview":`)
 	verify(1, 1)
 	kb := &librarySyncKnowledge{}
 	h.cfg = &config.Config{}
@@ -176,6 +189,7 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 	require.Equal(t, 201, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"sync_failed":true`)
 	verify(3, 3)
+	require.Contains(t, w.Body.String(), longName)
 	require.Equal(t, []string{"2", "3"}, kb.replaced)
 	kb.fail = false
 	retry := func(n int, tenant uint64, role types.TenantRole, code int) {

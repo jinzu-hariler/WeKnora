@@ -8,6 +8,9 @@
       <t-button size="small" variant="outline" :disabled="busy || !processable.length" @click="open('scan', processable)">
         {{ r('classify') }} · {{ processable.length }}
       </t-button>
+      <t-button v-if="failed.length" size="small" variant="outline" :disabled="busy" @click="open('retryFailed', failed)">
+        {{ r('retryFailed') }} · {{ failed.length }}
+      </t-button>
       <t-button v-if="suggested.length" size="small" variant="outline" :disabled="busy" @click="open('apply', suggested)">
         {{ r('accept') }} · {{ suggested.length }}
       </t-button>
@@ -48,6 +51,7 @@
         <t-button variant="outline" :disabled="busy" @click="choose">{{ t('documentLibrary.linkKnowledgeBases') }}</t-button>
       </template>
       <t-button v-if="action === 'settings' && admin" :disabled="choice === config.mode" :loading="busy" @click="run('settings')">{{ t('common.save') }}</t-button>
+      <t-button v-if="action === 'retryFailed'" :loading="busy" @click="run('retryFailed')">{{ r('retryFailed') }}</t-button>
       <t-button v-if="action === 'scan'" :loading="busy" @click="run('scan')">{{ r('classify') }}</t-button>
       <t-button v-if="action === 'apply' || (action === 'review' && rows[0] && missingTargets(rows[0],config).length)" :loading="busy" @click="run('apply')">{{ r('accept') }}</t-button>
     </div>
@@ -73,6 +77,7 @@ const action = ref('')
 const busy = ref(false)
 const rows = ref<Doc[]>([])
 const processable = computed(() => props.batch.filter(canClassify))
+const failed = computed(() => processable.value.filter(doc => doc.routing?.state === 'failed'))
 const suggested = computed(() => props.batch.filter(doc => missingTargets(doc,props.config).length))
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
@@ -98,7 +103,7 @@ function choose() {
   emit('links',rows.value[0])
   close()
 }
-async function run(kind: 'scan'|'apply'|'dismiss'|'settings') {
+async function run(kind: 'scan'|'retryFailed'|'apply'|'dismiss'|'settings') {
   if (busy.value) return
   busy.value = true
   let failures = 0
@@ -114,13 +119,13 @@ async function run(kind: 'scan'|'apply'|'dismiss'|'settings') {
             await addDocumentLink(doc.id,target.id,doc.current_version,doc.routing?.job)
           }
         } else {
-          await classifyDocument(doc,kind === 'dismiss' ? doc.routing?.job : undefined)
+          await classifyDocument(doc,kind === 'dismiss' ? doc.routing?.job : undefined, false, kind === 'retryFailed')
         }
       } catch { failures++ }
     }
     if (mounted) {
       if (failures) MessagePlugin.warning(r('partial')+' · '+failures)
-      else MessagePlugin.success(r(kind === 'scan' ? 'started' : 'done'))
+      else MessagePlugin.success(r(kind === 'scan' || kind === 'retryFailed' ? 'started' : 'done'))
       action.value = ''
     }
   } catch (error: any) {

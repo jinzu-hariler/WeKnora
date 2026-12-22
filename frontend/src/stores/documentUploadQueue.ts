@@ -13,6 +13,8 @@ export interface DocumentUpload {
   revisionTarget?: LibraryCandidate
   fileHash?: string
   contentHash?: string
+  preview?: string
+  truncated?: boolean
   relatedName?: string
   decision?: { versionOf?: LibraryCandidate }
   error?: string
@@ -23,6 +25,8 @@ interface UploadApi {
   check(file: File, signal: AbortSignal): Promise<{
     data: LibraryCandidate[]
     possible_conflicts?: LibraryConflict[]
+    preview?: string
+    truncated?: boolean
     file_hash?: string
     content_hash?: string
   }>
@@ -49,6 +53,7 @@ export function createDocumentUploadQueue(api: UploadApi) {
   function finish(item: DocumentUpload, phase: 'saved' | 'skipped') {
     item.phase = phase
     item.file = undefined
+    item.preview = undefined
     item.decision = undefined
     item.error = undefined
     item.candidates = []
@@ -66,6 +71,9 @@ export function createDocumentUploadQueue(api: UploadApi) {
     try {
       // Recheck a chosen target if another upload may have advanced it during review.
       let target = item.decision?.versionOf
+      if (target && (!target.document_id || !Number.isInteger(target.version) || target.version < 1)) {
+        throw new Error('documentLibrary.outdated')
+      }
       if (target && await api.latest(target.document_id) !== target.version) {
         item.decision = item.revisionTarget = target = undefined
         item.warning = 'documentLibrary.outdated'
@@ -77,6 +85,8 @@ export function createDocumentUploadQueue(api: UploadApi) {
         if (!Array.isArray(result.data)) throw new Error()
         item.fileHash = result.file_hash
         item.contentHash = result.content_hash
+        item.preview = result.preview
+        item.truncated = result.truncated
         const earlier = items.value.filter(other => other.id !== item.id &&
           (other.phase === 'review' || other.phase === 'saved' || (other.phase === 'waiting' && other.decision)))
         const exact = result.data.find(row => row.kind === 'file')
@@ -87,7 +97,7 @@ export function createDocumentUploadQueue(api: UploadApi) {
         // Only new typed candidates can stop the queue. Legacy term hits and
         // possible_conflicts are retrieval hints, never evidence of identity.
         item.candidates = result.data.filter(row => row.kind === 'content' ||
-          (row.kind === 'version' && row.match_percent >= 90))
+          (row.kind === 'version' && row.match_percent >= 80))
         if (sameText || item.candidates.some(row => row.kind === 'content')) {
           item.warning = 'documentLibrary.activation.sameText'
           item.relatedName = sameText ? sameText.name : item.candidates[0]?.file_name
