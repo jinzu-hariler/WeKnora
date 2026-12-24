@@ -153,3 +153,59 @@ test('save-time duplicate response never counts as saved; manual target carries 
   assert.equal(q.saved.value,0)
   assert.equal(q.items.value[0].phase,'skipped')
 })
+
+test('a pending original survives batch close and reload without classifying or saving a version', async () => {
+  const row = { id: 'p', folder_path: 'A/B', file_name: 'new.doc', file_size: 5, file_hash: 'pending' }
+  let stages = 0
+  const api = {
+    check: async () => ({ data: [candidate], file_hash: row.file_hash }),
+    latest: async () => 1,
+    stage: async () => { stages++; return row },
+    save: async () => assert.fail('unconfirmed original reached normal upload'),
+  }
+  const q = createDocumentUploadQueue(api)
+  await q.enqueue([file(row.file_name)])
+  assert.equal(q.unfinished.value, false)
+  assert.equal(q.pending.value.length, 1)
+  q.closeBatch()
+  assert.equal(q.items.value.length, 0)
+  assert.equal(q.pending.value[0].pendingId, row.id)
+  const reloaded = createDocumentUploadQueue(api)
+  reloaded.restorePending([row])
+  assert.equal(reloaded.pending.value[0].name, 'A/B/new.doc')
+  for (const score of [79, 80, 98, 100]) {
+    const status: 'matched' | 'unmatched' = score >= 80 ? 'matched' : 'unmatched'
+    const snapshot = { ...row, comparison: { status, data: [{ ...candidate, kind: 'version' as const, match_percent: score }] } }
+    reloaded.restorePending([snapshot])
+    assert.equal(reloaded.pending.value[0].comparisonStatus, status)
+    assert.equal(reloaded.pending.value[0].candidates[0]?.match_percent, score >= 80 ? score : undefined)
+  }
+  await reloaded.resolve(reloaded.pending.value[0])
+  await reloaded.enqueue([file(row.file_name)])
+  assert.equal(stages, 1)
+  assert.equal(reloaded.pending.value.length, 1)
+  reloaded.completePending(row.id, 'saved')
+  assert.equal(reloaded.pending.value.length, 0)
+  reloaded.restorePending([row])
+  reloaded.reset()
+  assert.equal(reloaded.pending.value.length, 0)
+})
+
+test('staging failures retry only the pending write even when the candidate changes', async () => {
+  let attempts = 0
+  const q = createDocumentUploadQueue({
+    check: async () => ({ data: attempts ? [] : [candidate] }),
+    latest: async () => 1,
+    stage: async f => {
+      if (!attempts++) throw new Error('offline')
+      return { id: 'p', folder_path: '', file_name: f.name, file_hash: 'a', file_size: f.size }
+    },
+    save: async () => assert.fail('staging failed open'),
+  })
+  await q.enqueue([file('recheck')])
+  assert.equal(q.failed.value.length, 1)
+  assert.equal(q.unfinished.value, true)
+  await q.retry(q.failed.value)
+  assert.equal(q.pending.value[0].pendingId, 'p')
+  assert.equal(q.saved.value, 0)
+})

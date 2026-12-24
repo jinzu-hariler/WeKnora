@@ -2,7 +2,7 @@
   <main class="document-library-page" :class="{ dragging }" @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
     <LibraryBrowser :pending-count="editable ? queue.pending.length : 0" :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
       :legacy="legacy" :loading="loading" :failed="loadFailed" :editable="editable" :can-manage="canManage" :can-purge="canPurge"
-      :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @tags="openTags" @history="openVersions" @links="openLinks"
+      :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @history="openVersions" @links="openLinks"
       @read="doc => readVersion(doc.id, doc.current_version, undefined, doc.file_name)">
       <template v-if="editable && directActivation" #upload>
         <MediaExports v-if="routing?.media_id" :kb="routing.media_id" />
@@ -19,18 +19,23 @@
       </template>
       <template #pending>
         <section class="pending-list">
+          <p>{{ t('documentLibrary.batch.inbox') }}</p>
           <div v-for="item in queue.pending" :key="item.id">
             <t-icon name="file-search" />
             <strong>{{ item.name }}</strong>
             <span v-if="item.candidates[0]?.match_percent">{{ a('similarity') }} {{ item.candidates[0].match_percent }}%</span>
-            <t-button size="small" variant="outline" @click="openReview(item)">{{ t('documentLibrary.batch.review') }}</t-button>
-            <t-button size="small" theme="default" variant="text" @click="queue.skip(item)">{{ t('documentLibrary.batch.skip') }}</t-button>
+            <span v-if="item.pendingId">{{ reviewStatus(item) }}</span>
+            <t-button v-if="item.pendingId && item.comparisonStatus" size="small" variant="text" :disabled="!!checking" @click="openReview(item, true)">{{ t('documentLibrary.batch.recheck') }}</t-button>
+            <t-button v-if="item.pendingId" size="small" theme="default" variant="text" @click="downloadPending(item)">{{ t('documentLibrary.download') }}</t-button>
+            <t-button size="small" variant="outline" :loading="checking === item.id" @click="openReview(item)">{{ reviewTitle(item) }}</t-button>
+            <t-button size="small" theme="default" variant="text" @click="skipReview(item)">{{ t('documentLibrary.batch.skip') }}</t-button>
           </div>
         </section>
       </template>
       <template v-if="editable" #queue>
         <t-alert v-if="!directActivation && !loading && !loadFailed" theme="warning" :message="a('upgrade')" />
-        <DocumentUploadBatch v-if="directActivation" @review="openReview" />
+        <t-alert v-if="inboxFailed" theme="warning" :message="t('documentLibrary.batch.inboxFailed')" />
+        <DocumentUploadBatch v-if="directActivation" @review="openReview" @skip="skipReview" />
       </template>
     </LibraryBrowser>
 
@@ -53,19 +58,22 @@
       </template>
     </t-dialog>
 
-    <t-dialog v-if="reviewItem" :visible="true" :header="t('documentLibrary.batch.review')"
+    <t-dialog v-if="reviewItem" :visible="true" :header="reviewTitle(reviewItem)"
       width="min(1120px, 96vw)" top="5vh" :close-on-overlay-click="false" @close="reviewItem = null">
       <template #footer>
         <div class="review-actions">
           <t-button theme="default" variant="text" @click="reviewItem = null">{{ t('documentLibrary.cancel') }}</t-button>
-          <t-button theme="default" variant="outline" @click="confirmReview('new')">{{ t('documentLibrary.createNew') }}</t-button>
-          <t-button v-if="versionOf" theme="primary" @click="confirmReview('version')">
+          <t-button theme="default" variant="outline" :disabled="deciding" @click="confirmReview('new')">{{ t('documentLibrary.createNew') }}</t-button>
+          <t-button v-if="versionOf" theme="primary" :disabled="deciding" @click="confirmReview('version')">
             {{ t('documentLibrary.useCandidate') }} · V{{ versionOf.version + 1 }}
           </t-button>
         </div>
       </template>
       <UploadComparison v-if="reviewItem.candidates.length" :item="reviewItem" :target="versionOf" />
-      <strong v-else class="review-name">{{ reviewItem.name }}</strong>
+      <template v-else>
+        <strong class="review-name">{{ reviewItem.name }}</strong>
+        <p class="incoming-preview">{{ reviewItem.preview || t('documentLibrary.desk.noText') }}</p>
+      </template>
       <t-alert v-if="reviewItem.warning" theme="warning" :message="t(reviewItem.warning) + (reviewItem.relatedName ? ' · ' + reviewItem.relatedName : '')" />
       <template v-if="reviewItem.candidates.length">
         <p class="candidate-intro">{{ t('documentLibrary.candidateHint') }}</p>
@@ -83,12 +91,6 @@
           </label>
         </div>
       </template>
-    </t-dialog>
-
-    <t-dialog v-model:visible="tagsDialog" :header="$t('documentLibrary.editTags')"
-      :confirm-btn="$t('documentLibrary.saveTags')" :cancel-btn="$t('documentLibrary.cancel')"
-      @confirm="saveTags">
-      <t-input v-model="tagsInput" :placeholder="$t('documentLibrary.tagsHint')" />
     </t-dialog>
 
     <t-dialog v-model:visible="linksDialog" :header="$t('documentLibrary.linkKnowledgeBases')"
@@ -167,12 +169,13 @@ import { defineAsyncComponent } from 'vue'
 const PdfSourceViewer = defineAsyncComponent(() => import('@/components/source-preview/PdfSourceViewer.vue'))
 import MediaExports from './components/MediaExports.vue'
 import LibraryBrowser from './components/LibraryBrowser.vue'
-import { tagsFor, compareParagraphs } from './documentWorkspace'
+import { compareParagraphs } from './documentWorkspace'
 import UploadComparison from './components/UploadComparison.vue'
 import DocumentUploadBatch from './components/DocumentUploadBatch.vue'
 import {
+  listPendingOriginals, checkOriginal, confirmOriginal, skipOriginal, downloadPendingOriginal,
   reparseDocument, type RoutingSettings, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText, listDocumentLibrary, listDocumentLinks,
-  listDocumentVersions, restoreDocumentVersion, updateDocumentTags,
+  listDocumentVersions, restoreDocumentVersion,
   type LibraryCandidate, type LibraryDocument, type LibraryLink, type LibraryVersion,
 } from '@/api/document-library'
 import { listKnowledgeBases } from '@/api/knowledge-base'
@@ -240,13 +243,13 @@ const documents = ref<LibraryDocument[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const folderInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
+const inboxFailed = ref(false)
+const checking = ref<number>()
+const deciding = ref(false)
 const reviewItem = ref<DocumentUpload | null>(null)
 const targetID = ref('')
 const versionOf = computed(() => reviewItem.value?.candidates.find(c => c.document_id === targetID.value) ?? null)
 const versionsDialog = ref(false)
-const tagsDialog = ref(false)
-const tagsInput = ref('')
-const tagsDocumentId = ref('')
 const versions = ref<LibraryVersion[]>([])
 const activeVersion = ref(0)
 const versionsTitle = ref('')
@@ -296,6 +299,12 @@ async function loadDocuments(background = false) {
     const manage = !!result.can_manage && editable.value
     const recycled = manage ? (await fetchRows(true,request)).data : []
     if (request !== listRequest) return
+    if (manage && !background && !queue.busy) {
+      const inbox = await listPendingOriginals().catch(() => null)
+      if (request !== listRequest) return
+      inboxFailed.value = !Array.isArray(inbox?.data)
+      if (inbox && !inboxFailed.value && !queue.busy) queue.restorePending(inbox.data)
+    }
     const config = result.routing
     const allowed = targetConfig?.[String(auth.effectiveTenantId)]
     routing.value = config?.mode && (config.threshold || !allowed || [config.advisor_id, config.media_id].every(id => allowed.includes(id)))
@@ -359,21 +368,95 @@ async function dropFiles(event: DragEvent) {
   void queue.enqueue(files)
 }
 
-function openReview(item: DocumentUpload) {
+async function downloadPending(item: DocumentUpload) {
+  if (!item.pendingId) return
+  try {
+    const blob = await downloadPendingOriginal(item.pendingId)
+    const anchor = document.createElement('a')
+    anchor.href = URL.createObjectURL(blob)
+    anchor.download = item.name.split('/').pop() || item.name
+    anchor.click()
+    URL.revokeObjectURL(anchor.href)
+  } catch { MessagePlugin.error(t('documentLibrary.downloadFailed')) }
+}
+
+function reviewStatus(item: DocumentUpload) {
+  if (item.comparisonStatus === 'parse_failed') return t('documentLibrary.batch.compareFailed')
+  if (item.comparisonStatus === 'unmatched' && !item.candidates.length) return t('documentLibrary.batch.noMatch')
+  return t('documentLibrary.batch.staged')
+}
+
+function reviewTitle(item: DocumentUpload) {
+  return item.comparisonStatus === 'unmatched' && !item.candidates.length
+    ? t('documentLibrary.batch.confirmEntry') : t('documentLibrary.batch.review')
+}
+
+async function openReview(item: DocumentUpload, refresh = false) {
+  if (deciding.value || checking.value) return
+  if (item.pendingId) {
+    checking.value = item.id
+    try {
+      const result = await checkOriginal(item.pendingId, refresh)
+      if (checking.value !== item.id) return
+      item.comparisonStatus = result.status
+      item.preview = result.preview
+      item.truncated = result.truncated
+      item.contentHash = result.content_hash
+      item.candidates = result.data.filter(row => row.kind === 'content' ||
+        (row.kind === 'version' && row.match_percent >= 80))
+      if (item.revisionTarget && !item.candidates.some(row => row.document_id === item.revisionTarget!.document_id)) {
+        item.candidates.unshift(item.revisionTarget)
+      }
+    } catch (error: any) {
+      MessagePlugin.error(error?.message || t('documentLibrary.candidateFailed'))
+      return
+    } finally {
+      if (checking.value === item.id) checking.value = undefined
+    }
+  }
   targetID.value = item.revisionTarget?.document_id ?? item.candidates[0]?.document_id ?? ''
   reviewItem.value = item
 }
 
-function confirmReview(action: 'new' | 'version') {
+async function skipReview(item: DocumentUpload) {
+  if (!item.pendingId) return queue.skip(item)
+  if (deciding.value || checking.value || !window.confirm(t('documentLibrary.batch.skipHint'))) return
+  deciding.value = true
+  try {
+    await skipOriginal(item.pendingId)
+    queue.completePending(item.pendingId, 'skipped')
+  } catch (error: any) {
+    MessagePlugin.error(error?.message || t('documentLibrary.outdated'))
+  } finally { deciding.value = false }
+}
+
+async function confirmReview(action: 'new' | 'version') {
   const target = action === 'version' ? versionOf.value : undefined
-  if (target === null) return
-  if (reviewItem.value && editable.value && directActivation.value) {
-    void queue.resolve(reviewItem.value, target)
+  const item = reviewItem.value
+  if (!item || target === null || deciding.value || !editable.value || !directActivation.value) return
+  if (!item.pendingId) {
+    void queue.resolve(item, target)
+    reviewItem.value = null
+    return
   }
-  reviewItem.value = null
+  deciding.value = true
+  try {
+    const result = await confirmOriginal(item.pendingId, item.contentHash, target)
+    if (!result.data?.version) throw new Error(t('documentLibrary.outdated'))
+    queue.completePending(item.pendingId, 'saved')
+    if (reviewItem.value === item) reviewItem.value = null
+    if (result.data.sync_failed) MessagePlugin.warning(t('documentLibrary.syncFailed'))
+    else if (result.data.version.parse_status === 'parse_failed') MessagePlugin.warning(t('documentLibrary.parseFailed'))
+    else MessagePlugin.success(t('documentLibrary.uploadSuccess'))
+    void loadDocuments()
+  } catch (error: any) {
+    MessagePlugin.error(error?.message || t('documentLibrary.uploadFailed'))
+  } finally { deciding.value = false }
 }
 
 watch([() => auth.user?.id, () => auth.effectiveTenantId, editable], () => {
+  checking.value = undefined
+  inboxFailed.value = false
   reviewItem.value = null
   targetID.value = ''
   dragging.value = false
@@ -382,7 +465,11 @@ watch([() => auth.user?.id, () => auth.effectiveTenantId, editable], () => {
 // Refresh during long batches without reloading the full document list for every file.
 let lastRefresh = 0
 watch([() => queue.saved, () => queue.busy], ([saved, busy]) => {
-  if (!saved || (busy && Date.now() - lastRefresh < 2000)) return
+  if (!busy && (saved || queue.pending.length)) {
+    void loadDocuments()
+    return
+  }
+  if (!saved || Date.now() - lastRefresh < 2000) return
   lastRefresh = Date.now()
   void loadDocuments(true)
 })
@@ -437,23 +524,6 @@ async function retrySync() {
   } catch (error: any) {
     MessagePlugin.error(error?.message || t('documentLibrary.versionsFailed'))
   } finally { syncing.value = false }
-}
-
-function openTags(document: LibraryDocument) {
-  tagsDocumentId.value = document.id
-  tagsInput.value = tagsFor(document).join(', ')
-  tagsDialog.value = true
-}
-
-async function saveTags() {
-  try {
-    const tags = tagsInput.value.split(/[,，]/).map(value => value.trim()).filter(Boolean)
-    await updateDocumentTags(tagsDocumentId.value, tags)
-    tagsDialog.value = false
-    await loadDocuments()
-  } catch (error: any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.tagsFailed'))
-  }
 }
 
 function showLinks(doc: LibraryDocument, rows: LibraryLink[]) {
@@ -588,7 +658,7 @@ watch(storageKey, () => {
   documents.value = []
   trash.value = []
   directActivation.value = canManage.value = canPurge.value = false
-  tagsDialog.value = linksDialog.value = versionsDialog.value = false
+  linksDialog.value = versionsDialog.value = false
   reviewItem.value = reader.value = null
   activeDocumentId.value = ''
   void loadDocuments()
@@ -610,6 +680,8 @@ onMounted(() => loadDocuments())
 .reading .changed { background:var(--td-error-color-1); }
 .reading section+section .changed { background:var(--td-success-color-1); }
 .pending-list {margin:16px 0; max-height:38vh; overflow:auto; border:1px solid var(--td-component-border);border-radius:8px}
+.incoming-preview {white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+.pending-list p {margin:0;padding:10px 12px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:13px}
 .pending-list div {display:flex;gap:10px;align-items:center;padding:12px;flex-wrap:wrap}
 .pending-list div+div {border-top:1px solid var(--td-component-border)}
 .pending-list strong {flex:1;min-width:140px;overflow-wrap:anywhere}

@@ -480,6 +480,21 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 		return
 	}
 
+	if strings.EqualFold(filepath.Ext(jsonCheckName), ".docx") {
+		converted, cleanup, convertErr := prepareWordUpload(ctx, file, jsonCheckName)
+		if convertErr != nil {
+			c.Error(errors.NewBadRequestError(convertErr.Error()))
+			return
+		}
+		defer cleanup()
+		if converted != file {
+			file = converted
+			if strings.EqualFold(filepath.Ext(customFileName), ".docx") {
+				customFileName = wordCopyName(customFileName)
+			}
+		}
+	}
+
 	// Create knowledge entry from the file
 	knowledge, err := h.kgService.CreateKnowledgeFromFile(ctx, kbID, file, metadata, enableMultimodel, customFileName, tagIDs, channel, processOverrides)
 	// Check for duplicate knowledge error
@@ -1129,7 +1144,7 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	logger.Info(ctx, "Start retrieving knowledge list")
 
 	// Validate access to the knowledge base (read access - any permission level)
-	_, kbID, effectiveTenantID, _, err := h.validateKnowledgeBaseAccess(c)
+	_, kbID, effectiveTenantID, permission, err := h.validateKnowledgeBaseAccess(c)
 	if err != nil {
 		c.Error(err)
 		return
@@ -1147,12 +1162,13 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	}
 
 	filter := types.KnowledgeListFilter{
-		MasterLibrary: c.Query("master_library") == "true",
-		TagIDs:        parseCommaSeparatedTagIDs(c.Query("tag_ids")),
-		Keyword:       c.Query("keyword"),
-		FileType:      c.Query("file_type"),
-		ParseStatus:   c.Query("parse_status"),
-		Source:        c.Query("source"),
+		ManageLibraryCopies: permission == types.OrgRoleAdmin || permission == types.OrgRoleEditor,
+		MasterLibrary:       c.Query("master_library") == "true",
+		TagIDs:              parseCommaSeparatedTagIDs(c.Query("tag_ids")),
+		Keyword:             c.Query("keyword"),
+		FileType:            c.Query("file_type"),
+		ParseStatus:         c.Query("parse_status"),
+		Source:              c.Query("source"),
 		SortBy: types.KnowledgeListSortField(
 			c.DefaultQuery("sort_by", string(types.KnowledgeListSortByCreatedAt)),
 		),

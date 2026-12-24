@@ -31,6 +31,8 @@ type routingSettings struct {
 func (routingSettings) TableName() string { return "document_library_routing" }
 
 type routeResult struct {
+	Attempt         int    `json:"attempt,omitempty"`
+	Durable         bool   `json:"durable,omitempty"`
 	Finished        int64  `json:"finished,omitempty"`
 	Error           string `json:"error,omitempty"`
 	AdvisorID       string `json:"advisor_id,omitempty"`
@@ -56,7 +58,7 @@ func decodeRoute(raw string) routeResult {
 	if r.Queued {
 		deadline = routeQueueDeadline
 	}
-	if r.State == "running" && time.Now().Unix()-r.Started > int64(deadline/time.Second) {
+	if !r.Durable && r.State == "running" && time.Now().Unix()-r.Started > int64(deadline/time.Second) {
 		r.Queued = false
 		r.State = "failed"
 		r.Error = "expired"
@@ -173,96 +175,144 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 		}
 		return routeDoc(db, v, previous).UpdateColumn("routing", cached.encode()).RowsAffected == 1
 	}
-	pending := routeResult{Queued: true, State: "running", Started: time.Now().Unix(), Job: uuid.NewString(), AdvisorID: cfg.AdvisorID, MediaID: cfg.MediaID}
+	pending := routeResult{Durable: true, Queued: true, State: "running", Started: time.Now().Unix(), Job: uuid.NewString(), AdvisorID: cfg.AdvisorID, MediaID: cfg.MediaID}
 	token := pending.encode()
+	run := RoutingRun{ID: pending.Job, TenantID: v.TenantID, DocumentID: v.DocumentID, Version: v.Version, Started: pending.Started, Result: token, Kind: kind, DueAt: pending.Started, Actor: types.CallerFromContext(c.Request.Context()).UserID, AutoLink: auto}
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if routeDoc(tx, v, previous).UpdateColumn("routing", token).RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		return tx.Create(&RoutingRun{ID: pending.Job, TenantID: v.TenantID, DocumentID: v.DocumentID, Version: v.Version, Started: pending.Started, Result: token, Kind: kind}).Error
+		return tx.Create(&run).Error
 	}); err != nil {
 		return false
 	}
-	// Keep caller and tenant permissions, never retain multipart bodies or a response writer.
-	task := c.Copy()
-	base := context.WithoutCancel(c.Request.Context())
-	task.Request = c.Request.WithContext(base)
-	task.Request.Body = nil
-	task.Request.MultipartForm = nil
-	task.Request.GetBody = nil
-	go func() {
-		wait := time.NewTimer(routeQueueDeadline)
-		defer wait.Stop()
-		result := pending
-		result.Queued = false
-		result.State = "failed"
-		result.Error = "expired"
-		modelName := ""
-		defer func() {
-			if fault := recover(); fault != nil {
-				result.State = "failed"
-				result.Error = "internal"
-			}
-			h.finishRoute(v, token, result, modelName)
-		}()
-		select {
-		case h.routingSlots <- struct{}{}:
-			defer func() { <-h.routingSlots }()
-		case <-wait.C:
-			return
-		}
-		wait.Stop()
-		ctx, cancel := context.WithTimeout(base, routeDeadline)
-		defer cancel()
-		task.Request = task.Request.WithContext(ctx)
-		result.Error = "stale"
-		pending.Queued = false
-		pending.Started = time.Now().Unix()
-		result.Started = pending.Started
-		active := pending.encode()
-		if h.routingSettings(task) != cfg || h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if routeDoc(tx, v, token).UpdateColumn("routing", active).RowsAffected != 1 {
-				return gorm.ErrRecordNotFound
-			}
-			return tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=?", v.TenantID, pending.Job).UpdateColumn("result", active).Error
-		}) != nil {
-			return
-		}
-		token = active
-		result.Error = "read"
-		input, err := h.readStoredObject(task, v.TenantID, v.SearchTextPath)
-		if err != nil || len(input) == 0 {
-			return
-		}
-		prediction, err := h.predictRoute(ctx, string(input), cfg, &modelName)
-		if err != nil {
-			result.Error = routeFailure(err)
-			return
-		}
-		prediction.Job, prediction.Started = pending.Job, pending.Started
-		prediction.AdvisorID, prediction.MediaID = cfg.AdvisorID, cfg.MediaID
-		result = prediction
-		if !auto || !result.automaticAt(cfg.Threshold) {
-			return
-		}
-		var existing int64
-		if h.db.WithContext(ctx).Model(&types.DocumentLibraryLink{}).Where("tenant_id=? AND document_id=?", v.TenantID, v.DocumentID).Count(&existing).Error != nil || existing != 0 {
-			return
-		}
-		for _, id := range result.targets(cfg) {
-			if h.routingSettings(task) != cfg {
-				return
-			}
-			if _, link, _ := h.createLibraryLink(task, v.DocumentID, id, v.Version, pending.Job, true); link == nil {
-				result.State = "link_failed"
-				result.Error = "link"
-				return
-			}
-		}
-	}()
+	select {
+	case h.routingSlots <- struct{}{}:
+		task := c.Copy()
+		task.Request = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
+		task.Request.Body = nil
+		task.Request.MultipartForm = nil
+		task.Request.GetBody = nil
+		go func() { defer func() { <-h.routingSlots }(); h.executeRoute(task, run, cfg, v) }()
+	default: // Workers pick the persisted row up as soon as capacity returns.
+	}
 	return true
 }
 
+func (h *DocumentLibraryHandler) executeRoute(task *gin.Context, run RoutingRun, cfg routingSettings, v types.DocumentLibraryVersion) {
+	parent, finish, ok := beginBusiness(task.Request.Context(), h.db, run.TenantID, "routing")
+	if !ok {
+		return
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(parent, routeDeadline)
+	defer cancel()
+	task.Request = task.Request.WithContext(ctx)
+	var pending routeResult
+	if json.Unmarshal([]byte(run.Result), &pending) != nil || pending.Job != run.ID || pending.State != "running" {
+		return
+	}
+	pending.Queued = false
+	pending.Durable = true
+	pending.Started = time.Now().Unix()
+	pending.Attempt++
+	token := pending.encode()
+	// The old JSON is the compare-and-swap token. An expired worker cannot
+	// commit a result over a later attempt, even when they share the job ID.
+	err := h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if routeDoc(tx, v, run.Result).UpdateColumn("routing", token).RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		claim := tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=? AND result=? AND due_at>=0 AND due_at<=?", v.TenantID, run.ID, run.Result, pending.Started).Updates(map[string]any{"result": token, "due_at": pending.Started + int64(routeDeadline/time.Second)})
+		if claim.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return claim.Error
+	})
+	if err != nil {
+		return
+	}
+	result := pending
+	result.State = "failed"
+	result.Error = "stale"
+	modelName := ""
+	defer func() {
+		if recover() != nil {
+			result.State = "failed"
+			result.Error = "internal"
+		}
+		if parent.Err() != nil && !result.classified() {
+			h.db.Transaction(func(tx *gorm.DB) error {
+				if routeDoc(tx, v, token).UpdateColumn("routing", run.Result).RowsAffected != 1 {
+					return gorm.ErrRecordNotFound
+				}
+				if tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=? AND result=?", v.TenantID, run.ID, token).Updates(map[string]any{"result": run.Result, "due_at": 0}).RowsAffected != 1 {
+					return gorm.ErrRecordNotFound
+				}
+				return nil
+			})
+			return
+		}
+		h.finishRoute(v, token, result, modelName)
+	}()
+	if pending.Attempt > 3 {
+		result.Error = "expired"
+		return
+	}
+	if cfg.Mode == "" || (cfg.Mode == "manual" && run.Kind != "test") || cfg.AdvisorID != pending.AdvisorID || cfg.MediaID != pending.MediaID || h.routingSettings(task) != cfg {
+		return
+	}
+	auto := run.AutoLink && cfg.Mode == "auto"
+	if pending.Attempt > 1 {
+		cached, err := cachedRoute(h.db.WithContext(ctx), v)
+		if err != nil {
+			return
+		}
+		if cached.classified() {
+			result = cached
+			result.Job = run.ID
+			return
+		}
+	}
+	result.Error = "read"
+	input, err := h.readStoredObject(task, v.TenantID, v.SearchTextPath)
+	if err != nil || len(input) == 0 {
+		return
+	}
+	// A busy model may still be processing the first request after the
+	// client deadline. Leave two minutes of the lease for linking and commit.
+	budget := 3 * time.Minute
+	if pending.Attempt > 1 {
+		budget = routeDeadline - 2*time.Minute
+	}
+	call, stop := context.WithTimeout(ctx, budget)
+	prediction, err := h.predictRoute(call, string(input), cfg, &modelName)
+	stop()
+	if err != nil {
+		result.Error = routeFailure(err)
+		return
+	}
+	prediction.Job, prediction.Started = pending.Job, pending.Started
+	prediction.AdvisorID, prediction.MediaID = cfg.AdvisorID, cfg.MediaID
+	result = prediction
+	if !auto || !result.automaticAt(cfg.Threshold) {
+		return
+	}
+	var existing int64
+	if h.db.WithContext(ctx).Model(&types.DocumentLibraryLink{}).Where("tenant_id=? AND document_id=?", v.TenantID, v.DocumentID).Count(&existing).Error != nil || existing != 0 {
+		return
+	}
+	for _, id := range result.targets(cfg) {
+		if ctx.Err() != nil || h.routingSettings(task) != cfg {
+			return
+		}
+		if _, link, _ := h.createLibraryLink(task, v.DocumentID, id, v.Version, pending.Job, true); link == nil {
+			result.State = "link_failed"
+			result.Error = "link"
+			return
+		}
+	}
+}
 func (r routeResult) targets(cfg routingSettings) []string {
 	if (r.AdvisorID != "" && r.AdvisorID != cfg.AdvisorID) || (r.MediaID != "" && r.MediaID != cfg.MediaID) {
 		return nil
@@ -320,8 +370,6 @@ func routingSample(text string) []string {
 	return lines
 }
 func (h *DocumentLibraryHandler) predictRoute(ctx context.Context, text string, cfg routingSettings, modelName *string) (routeResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	defer cancel()
 	models, err := h.models.ListModels(ctx)
 	if err != nil {
 		return routeResult{}, err

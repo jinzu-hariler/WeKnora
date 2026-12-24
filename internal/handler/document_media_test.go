@@ -3,6 +3,8 @@ package handler
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -29,12 +31,12 @@ func TestMediaEvidence(t *testing.T) {
 func TestMediaZip(t *testing.T) {
 	var buf bytes.Buffer
 	body := []byte("original")
-	v := mediaSource{DocumentLibraryVersion: types.DocumentLibraryVersion{FileName: "../../报价.pdf"}, Payload: "{}"}
+	v := mediaSource{DocumentLibraryVersion: types.DocumentLibraryVersion{FileName: "../../报价.pdf"}, Payload: "{}", Manifest: []byte(`{"source":{}}`)}
 	require.NoError(t, writeMediaZip(zip.NewWriter(&buf), v, body))
 	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	require.NoError(t, err)
-	require.Len(t, r.File, 2)
-	for name, want := range map[string]string{"original/报价.pdf": "original", "media.json": "{}"} {
+	require.Len(t, r.File, 3)
+	for name, want := range map[string]string{"original/报价.pdf": "original", "media.json": "{}", "manifest.json": `{"source":{}}`} {
 		file, err := r.Open(name)
 		require.NoError(t, err)
 		b, err := io.ReadAll(file)
@@ -61,7 +63,7 @@ func TestMediaScope(t *testing.T) {
 		"insert into document_library_links values('d',1,'k','b',1,2)",
 		"insert into knowledges values('k',1,'b',NULL,'hash','processing')",
 		"insert into knowledge_bases values('b',1,NULL)",
-		"insert into document_library_routing values(1,'b','')",
+		"insert into document_library_routing values(1,'b','routing-only')",
 	} {
 		require.NoError(t, db.Exec(q).Error)
 	}
@@ -75,6 +77,7 @@ func TestMediaScope(t *testing.T) {
 		require.Len(t, list, 1)
 		require.Equal(t, want, list[0].ID)
 		require.Equal(t, kb, list[0].KB)
+		require.Empty(t, list[0].ModelID)
 	}
 	check(1, "b", "v1")
 	check(2, "b", "")
@@ -116,4 +119,24 @@ func TestMediaUniqueEvidence(t *testing.T) {
 	lines := []mediaLine{{page: 1, text: "Home Banner"}}
 	require.Equal(t, 1, uniqueMediaEvidence("placements", item, lines))
 	require.Zero(t, uniqueMediaEvidence("placements", item, append(lines, lines...)))
+}
+
+func TestMediaReadsVerifiedOriginal(t *testing.T) {
+	ctx := context.Background()
+	svc := filesvc.NewLocalFileService(t.TempDir(), "")
+	h := &DocumentLibraryHandler{fileService: svc, tenantService: libraryTestTenants{}}
+	original := []byte("Original publisher inventory")
+	path, err := svc.SaveBytes(ctx, original, 1, "original.txt", false)
+	require.NoError(t, err)
+	cache, err := svc.SaveBytes(ctx, []byte("stale"), 1, "cache.txt", false)
+	require.NoError(t, err)
+	v := mediaSource{DocumentLibraryVersion: types.DocumentLibraryVersion{TenantID: 1, FileName: "original.txt", FileType: "txt", ObjectPath: path, SearchTextPath: cache, FileHash: libraryHash(original)}}
+	pages, missing := h.mediaText(mediaContext(ctx, 1), v)
+	require.False(t, missing)
+	require.Len(t, pages, 1)
+	require.Equal(t, string(original), pages[0].Text)
+	v.FileHash = "wrong"
+	pages, missing = h.mediaText(mediaContext(ctx, 1), v)
+	require.True(t, missing)
+	require.Empty(t, pages)
 }

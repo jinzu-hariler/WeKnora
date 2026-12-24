@@ -48,6 +48,14 @@ func TestMediaWeb(t *testing.T) {
 	rows["media"] = append(rows["media"], map[string]any{"media_name": "Example Media", "country": "US"})
 	rows["prices"] = append(rows["prices"], map[string]any{"price": "internal $500"})
 	facts := []webFact{{1, "", map[string]string{"country": "UK", "media_type": "newspaper", "operator": "unknown", "price": "UK"}}, {1, "Banner", map[string]string{"dimensions": "300x250"}}, {2, "Banner", nil}, {1, "Fake", nil}}
+	require.Zero(t, applyWebFacts(rows, sources, facts))
+	for i := range facts {
+		if facts[i].Fields != nil {
+			facts[i].Fields["evidence"] = "Example Media UK newspaper Banner 300x250"
+		}
+	}
+	require.Zero(t, applyWebFacts(rows, sources, facts))
+	sources[0].Body = "The official inventory of Example Media UK newspaper Banner 300x250"
 	require.Positive(t, applyWebFacts(rows, sources, facts))
 	require.Zero(t, applyWebFacts(rows, sources, facts))
 	require.Len(t, rows["placements"], 1)
@@ -58,6 +66,9 @@ func TestMediaWeb(t *testing.T) {
 	require.NotContains(t, rows["media"][0], "operator")
 	require.NotContains(t, rows["media"][0], "price")
 	require.Equal(t, "internal $500", rows["prices"][0]["price"])
+	rows["placements"] = []map[string]any{{"media_name": "Example Media", "placement_name": "Banner", "region": "US"}, {"media_name": "Example Media", "placement_name": "Banner", "region": "UK"}}
+	require.Zero(t, applyWebFacts(rows, sources, facts[1:2]))
+	require.NotContains(t, rows["placements"][0], "dimensions")
 }
 func TestMediaAgentDefaults(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"))
@@ -80,4 +91,12 @@ func TestMediaAgentDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, other.Enabled)
 	require.NoError(t, db.Create(&mediaRun{ID: "1", TenantID: 3}).Error)
+}
+
+func TestMediaRequiresPublisherBody(t *testing.T) {
+	src := webSource{Name: "YallaMotor", URL: "https://example.org/kit", Title: "YallaMotor Media Kit"}
+	require.Empty(t, verifiedMediaBody(src, ""))
+	require.Empty(t, verifiedMediaBody(src, "Advertising specifications for other unrelated brands. Homepage banner and app sponsorship offers."))
+	body := "YallaMotor Media Kit. Homepage banner and app sponsorship formats available for booking."
+	require.Equal(t, body, verifiedMediaBody(src, body))
 }

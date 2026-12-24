@@ -50,12 +50,39 @@ func TestMasterReleaseAccess(t *testing.T) {
 		}
 	}
 	checkManaged(1)
+	checkList := func(ctx context.Context, manage bool, status string, want int64) {
+		t.Helper()
+		filter := types.KnowledgeListFilter{ManageLibraryCopies: manage, ParseStatus: status}
+		rows, total, err := r.ListPagedKnowledgeByKnowledgeBaseID(ctx, 1, "target", &types.Pagination{Page: 1, PageSize: 10}, filter)
+		must(err)
+		if total != want || int64(len(rows)) != want {
+			t.Fatalf("manage=%t status=%q got total=%d rows=%d, want %d", manage, status, total, len(rows), want)
+		}
+	}
+	must(db.Exec("UPDATE document_library_links SET sync_status='processing', pending_version=1, synced_version=0").Error)
+	for _, state := range []string{"pending", "processing", "finalizing", "failed", "cancelled"} {
+		must(db.Exec("UPDATE knowledges SET parse_status=? WHERE id='managed'", state).Error)
+		checkList(user, true, "", 1)
+		checkList(user, true, state, 1)
+		checkList(user, true, "completed", 0)
+		checkList(user, false, "", 0)
+		checkList(auto, true, "", 0)
+		checkList(masterversion.WithLibraryRead(user), true, "", 0)
+		checkManaged(0)
+	}
+	must(db.Exec("UPDATE document_library_links SET sync_status='failed', pending_version=0").Error)
+	checkList(user, true, "cancelled", 1)
+	must(db.Exec("UPDATE knowledges SET parse_status='completed' WHERE id='managed'").Error)
+	must(db.Exec("UPDATE document_library_links SET sync_status='synced', synced_version=1").Error)
+	checkList(user, true, "completed", 1)
 	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("recycled_at", time.Now()).Error)
+	checkList(user, true, "", 0)
 	checkManaged(0)
 	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("recycled_at", nil).Error)
 	checkManaged(1)
 	must(db.Model(&types.DocumentLibraryDocument{}).Where("id='d'").Update("effective_version", 2).Error)
 	checkManaged(0)
+	checkList(user, true, "", 0)
 	start := time.Now().UTC().Add(-time.Hour)
 	scope := masterversion.Scope{TenantID: 1, KBID: "kb", FamilyID: "one"}
 	for i, id := range []string{"one", "two"} {

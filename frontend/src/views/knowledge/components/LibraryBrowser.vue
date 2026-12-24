@@ -39,19 +39,13 @@
           </button>
           <span v-if="!typeCounts.length" class="muted">{{ t('common.noData') }}</span>
         </section>
-        <section v-if="tags.length">
-          <div class="caption">{{ w('tags') }}</div>
-          <button v-for="name in tags" :key="name" :class="{active: tag === name}" @click="tag = name === tag ? '' : name">
-            <t-icon name="tag" /><span>{{ name }}</span>
-          </button>
-        </section>
         <section v-if="canManage">
           <button :class="{active: bin}" @click="selectView('trash')">
             <t-icon name="delete" /><span>{{ t('documentLibrary.bin.title') }}</span><small>{{ trash.length }}</small>
           </button>
         </section>
       </nav>
-      <section class="center">
+      <section ref="center" class="center">
         <div class="heading">
           <h2>{{ heading }}</h2><span class="number">{{ filtered.length + (scope === 'issues' ? pendingCount : 0) }}</span>
           <div class="spacer"/>
@@ -73,7 +67,7 @@
             <template #prefix-icon><t-icon name="search" /></template>
           </t-input>
           <t-select v-model="kind" :options="typeOptions" :aria-label="w('types')" style="width:115px" />
-          <t-select v-model="tag" :options="tagOptions" :aria-label="w('tags')" style="width:115px" />
+          <t-select v-if="!bin" v-model="kb" :options="kbOptions" :aria-label="w('allBases')" style="width:154px" />
           <t-select v-model="sort" :options="orders" :aria-label="w('sort')" style="width:132px"/>
           <div class="switch">
             <button v-for="key in ['list','grid']" :key="key" class="icon" :class="{on:layout===key}" :title="w(key)" :aria-label="w(key)" :aria-pressed="layout===key" @click="layout=key">
@@ -118,14 +112,6 @@
                 <div class="name">
                   <button class="doc-title" :title="doc.title" @click.stop="inspect(doc)"><t-icon v-if="pinned.includes(doc.id)" name="pin" />{{ doc.title }}</button>
                   <div class="meta"><b>V{{ doc.current_version }}</b>{{ extension(doc) }}
-                    <component :is="editable && !bin ? 'button' : 'span'" class="labels doc-tags"
-                      :title="editable && !bin ? t('documentLibrary.editTags') : w('tags')"
-                      @click.stop="editable && !bin && emit('tags',doc)">
-                      <span v-for="tagName in tagsFor(doc)" :key="tagName" class="chip">{{ tagName }}</span>
-                      <span v-if="!tagsFor(doc).length" class="add">
-                        <t-icon v-if="editable && !bin" name="add" />{{ editable && !bin ? w('tags') : '—' }}
-                      </span>
-                    </component>
                   </div>
                   <button v-if="!bin && enabled && doc.routing && doc.routing.state !== 'dismissed'" class="route-hint" :disabled="doc.routing.state === 'running'"
                     :title="doc.routing.reason" @click.stop="routerPanel?.review(doc)">
@@ -157,9 +143,8 @@
               </div>
             </article>
           </div>
-          <t-pagination v-model:current="page" v-model:page-size="pageSize" :total="filtered.length" :page-size-options="[10,20,50,100]" :show-jumper="false" :max-page-btn="5" size="small" @page-size-change="page=1"/>
+          <t-pagination v-model:current="page" v-model:page-size="pageSize" :total="filtered.length" :page-size-options="pageSizes" :show-jumper="false" :max-page-btn="5" size="small" @page-size-change="page=1"/>
         </template>
-        <button v-if="editable && !bin" class="drop" @click="emit('pick')"><t-icon name="cloud-upload" size="21px"/>{{ w('drop') }}</button>
         <small v-if="legacy && docs.length>=500">{{ w('limit') }}</small>
       </section>
       <aside v-if="focus" :class="{opened: explicit}">
@@ -186,18 +171,12 @@
           <dt>{{ w('folders') }}</dt><dd>/{{ focus.folder_path }}</dd>
           <dt>{{ bin?t('documentLibrary.bin.time'):w('updated') }}</dt><dd>{{ date(timestamp(focus)) }}</dd>
           <template v-if="bin"><dt>{{ t('documentLibrary.bin.actor') }}</dt><dd>{{ focus.deleted_by || '—' }}</dd></template>
-          <template v-for="(value,key) in metadata(focus)" :key="key">
-            <dt :title="key">{{ key }}</dt><dd>{{ value }}</dd>
-          </template>
-          <dt>{{ w('tags') }}</dt><dd>{{ tagsFor(focus).join(' · ') || '—' }}</dd>
           <template v-if="!legacy"><dt>{{ w('links') }}</dt><dd>{{ w('sync',{ n:focus.synced_count || 0,total:focus.link_count || 0 }) }}</dd></template>
         </dl>
         <section class="shortcuts">
           <template v-if="!bin">
             <button @click="run(focus,'history')"><t-icon name="history"/>{{ t('documentLibrary.versions') }}</button>
             <button v-if="!legacy" @click="emit('read',focus)"><t-icon name="browse"/>{{ w('preview') }}</button>
-            <button v-if="editable && focus.business_metadata != null" @click="editFields(focus)"><t-icon name="edit"/>{{ w('business') }}</button>
-            <button v-if="editable" @click="emit('tags',focus)"><t-icon name="tag"/>{{ t('documentLibrary.editTags') }}</button>
             <button v-if="editable" @click="emit('links',focus)"><t-icon name="link"/>{{ t('documentLibrary.linkKnowledgeBases') }}</button>
             <button v-if="canManage" @click="ask('move',[focus])"><t-icon name="folder"/>{{ w('move') }}</button>
             <button v-if="canManage" class="danger" @click="ask('trash',[focus])"><t-icon name="delete"/>{{ t('documentLibrary.bin.confirm') }}</button>
@@ -225,17 +204,6 @@
         <t-button :theme="action==='purge'||action==='trash'?'danger':'primary'" :loading="saving" :disabled="action==='purge' && confirmation!=='DELETE'" @click="apply">{{ actionLabel }}</t-button>
       </footer>
     </t-dialog>
-    <t-dialog v-if="editing" :visible="!!editing" :header="w('business')" :confirm-btn="{ loading: submitting, disabled: invalid }" @confirm="submitFields" @close="editing = undefined">
-      <p>{{ editing.title }}</p>
-      <p>{{ w('fieldHint') }}</p>
-      <div v-for="(field,i) in fields" :key="i" style="display:flex;gap:8px;margin:12px 0">
-        <t-input v-model="field.key" :placeholder="w('fieldName')" style="width:36%" />
-        <t-input v-model="field.value" :placeholder="w('fieldValue')" style="flex:1"/>
-        <t-button variant="text" :aria-label="w('removeField')" @click="fields.splice(i,1)"><t-icon name="delete"/></t-button>
-      </div>
-      <t-button variant="outline" :disabled="fields.length>=20" @click="fields.push({key:'',value:''})">＋ {{ w('addField') }}</t-button>
-      <p v-if="invalid" role="alert">{{ w('invalidField') }}</p>
-    </t-dialog>
   </div>
 </template>
 
@@ -243,9 +211,9 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { updateBusinessMetadata, downloadDocumentVersion, manageLibrary, type LibraryDocument as Doc, type LibraryAction } from '@/api/document-library'
+import { downloadDocumentVersion, manageLibrary, type LibraryDocument as Doc, type LibraryAction } from '@/api/document-library'
 import { formatFileSize } from '@/utils/files'
-import { csv, extension, folderTree, tagsFor } from '../documentWorkspace'
+import { csv, extension, folderTree } from '../documentWorkspace'
 import DocumentRouting from './DocumentRouting.vue'
 import { recommendations, needsReview } from '../documentRouting'
 import type { RoutingSettings } from '@/api/document-library'
@@ -256,41 +224,10 @@ const props = defineProps<{
   routing?: RoutingSettings; admin: boolean; docs: Doc[]; trash: Doc[]; loading: boolean; failed: boolean; editable: boolean
   legacy: boolean; canManage: boolean; canPurge: boolean; storageKey: string
 }>()
-const emit = defineEmits<{ routed: []; visible: [Doc[]]; refresh: []; pick: []; tags: [Doc]; links: [Doc]; history: [Doc]; read: [Doc] }>()
+const emit = defineEmits<{ routed: []; visible: [Doc[]]; refresh: []; pick: []; links: [Doc]; history: [Doc]; read: [Doc] }>()
 const { t } = useI18n()
 const w = (key:string, data:Record<string,string|number>={}) => t('documentLibrary.desk.' + key, data)
 const r = (key:string) => t('documentLibrary.routing.' + key)
-const editing = ref<Doc>()
-watch(() => props.storageKey, () => { editing.value = undefined })
-const submitting = ref(false)
-const fields = ref<{key:string;value:string}[]>([])
-function metadata(doc: Doc): Record<string,string> {
-  return JSON.parse(doc.business_metadata || '{}')
-}
-function editFields(doc: Doc) {
-  fields.value = Object.entries(metadata(doc)).map(([key,value]) => ({key,value}))
-  if (!fields.value.length) fields.value.push({key:'',value:''})
-  editing.value = doc
-}
-const bytes = new TextEncoder()
-const invalid = computed(() => {
-  const keys = fields.value.map(f => f.key.trim())
-  return new Set(keys).size !== keys.length || fields.value.some(({key,value}) =>
-    !key.trim() || !value.trim() || bytes.encode(key.trim()).length > 64 || bytes.encode(value.trim()).length > 1000)
-})
-async function submitFields() {
-  if (!props.editable || invalid.value || !editing.value || submitting.value) return
-  submitting.value = true
-  try {
-    await updateBusinessMetadata(editing.value, Object.fromEntries(fields.value.map(f => [f.key.trim(),f.value.trim()])))
-    editing.value = undefined
-    emit('refresh')
-  } catch (error:any) {
-    MessagePlugin.error(error?.message || t('documentLibrary.tagsFailed'))
-  } finally {
-    submitting.value = false
-  }
-}
 const routerPanel = ref<InstanceType<typeof DocumentRouting>>()
 const enabled = computed(() => props.editable && !!props.routing?.mode && props.routing.mode !== 'manual')
 const reviewCount = computed(() => enabled.value ? props.docs.filter(d => needsReview(d,props.routing!)).length : 0)
@@ -309,11 +246,13 @@ const pool = computed(() => bin.value ? props.trash : props.docs)
 const recoverable = computed(() => props.trash.filter(d=>!d.purging))
 const totalSize = computed(()=>formatFileSize(props.docs.reduce((n,d)=>n+Number(d.file_size),0)))
 const query = ref('')
-const tag = ref('')
+const kb = ref('')
 const kind = ref('')
 const sort = ref('newest')
-const page = ref(1)
-const pageSize = ref(20)
+const center = ref<HTMLElement>()
+const pageSizes = [10,20,50,100]
+const page = preference('page',1)
+const pageSize = preference('pageSize',20)
 const ids = ref<string[]>([])
 const focused = ref('')
 const explicit = ref(false)
@@ -327,7 +266,9 @@ function preference<T>(key:string, initial:T) {
   let value = initial
   try {
     const saved = JSON.parse(localStorage.getItem(name) || 'null')
-    if (Array.isArray(initial) ? Array.isArray(saved) && saved.every(v=>typeof v==='string') : ['list','grid'].includes(saved)) value = saved
+    if (typeof initial === 'number') {
+      if (Number.isSafeInteger(saved) && saved > 0 && (key !== 'pageSize' || pageSizes.includes(saved))) value = saved
+    } else if (Array.isArray(initial) ? Array.isArray(saved) && saved.every(v=>typeof v==='string') : ['list','grid'].includes(saved)) value = saved
   } catch { /* Private browsing */ }
   const state = ref(value)
   watch(state, next => { try {localStorage.setItem(name, JSON.stringify(next))} catch { /* Session only */ } })
@@ -351,16 +292,27 @@ const groups = computed(()=>[
 ].map(([key,icon,count])=>({key:String(key),icon:String(icon),label:w(String(key)),count})))
 const heading = computed(()=> scope.value==='review'?r('pending'):bin.value?t('documentLibrary.bin.title'):folder.value || groups.value.find(g=>g.key===scope.value)?.label)
 const folders = computed(()=>folderTree(props.docs))
-const tags = computed(()=>[...new Set(pool.value.flatMap(tagsFor))].sort())
 const typeCounts = computed(()=>{
   const counts = new Map<string, number>()
   for(const d of pool.value) counts.set(extension(d),(counts.get(extension(d))||0)+1)
   return [...counts].sort(([a],[b])=>a.localeCompare(b))
 })
 const typeOptions = computed(()=>[{value:'',label:t('documentLibrary.bin.allTypes')},...typeCounts.value.map(([value])=>({value,label:value}))])
-const tagOptions = computed(()=>[{value:'',label:t('knowledgeBase.allTags')},...tags.value.map(value=>({value,label:value}))])
+const kbOptions = computed(() => {
+  const names = new Map<string,string>()
+  for (const doc of props.docs) {
+    doc.link_ids?.forEach((id,i) => {
+      const name = doc.link_names?.[i]
+      if (name) names.set(id,name)
+    })
+  }
+  return [
+    {value:'',label:w('allBases')}, {value:'unlinked',label:w('unlinked')},
+    ...Array.from(names, ([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label)),
+  ]
+})
 const orders = computed(()=>['newest','oldest','name','largest','version'].map(value=>({value,label:w(value)})))
-const narrowed = computed(()=>!!(query.value || kind.value || tag.value || (!bin.value && scope.value!=='all')))
+const narrowed = computed(()=>!!(query.value || kind.value || kb.value || (!bin.value && scope.value!=='all')))
 const timestamp = (d:Doc)=>d.recycled_at || d.updated_at
 function date(value:string,short=false) {
   const dt = new Date(value)
@@ -381,8 +333,8 @@ const filtered = computed(()=>{
     if (scope.value==='issues' && !problem(d)) return false
     if (folder.value && d.folder_path!==folder.value && !d.folder_path?.startsWith(folder.value+'/')) return false
     if (kind.value && kind.value!==extension(d)) return false
-    if (tag.value && !tagsFor(d).includes(tag.value)) return false
-    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,...tagsFor(d),...Object.entries(metadata(d)).flat()].some(v=>v?.toLowerCase().includes(term))
+    if (kb.value === 'unlinked' ? Number(d.link_count) > 0 : kb.value && !d.link_ids?.includes(kb.value)) return false
+    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,...(d.link_names || [])].some(v=>v?.toLowerCase().includes(term))
   }).sort((a,b)=>{
     if (!bin.value) {
       const pin = Number(pinned.value.includes(b.id))-Number(pinned.value.includes(a.id))
@@ -403,11 +355,13 @@ watch(visible, rows => {
 const isChecked = (d:Doc)=>ids.value.includes(d.id)
 const checked = computed(()=>filtered.value.filter(isChecked))
 const pageAll = computed(()=>visible.value.length>0 && visible.value.every(isChecked))
-watch([scope,folder,tag,kind,query,sort],()=>{ page.value=1; ids.value=[]; focused.value=''; explicit.value=false })
-watch(()=>filtered.value.length,n=>{ page.value=Math.min(page.value,Math.ceil(n/pageSize.value)||1) })
+watch([scope,folder,kb,kind,query,sort],()=>{ page.value=1; ids.value=[]; focused.value=''; explicit.value=false })
+watch([filtered, pageSize, () => props.loading], ([rows, size, loading]) => {
+  if (!loading && !props.failed) page.value = Math.min(page.value, Math.ceil(rows.length / size) || 1)
+})
+watch([page,pageSize,scope,folder,kb,kind,query,sort],()=>center.value?.scrollTo(0,0))
 watch(()=>props.docs,()=>{
   if(folder.value && !folders.value.some(([p])=>p===folder.value)) selectView('all')
-  if(!tags.value.includes(tag.value)) tag.value=''
   if(!typeCounts.value.some(([k])=>k===kind.value)) kind.value=''
 })
 function togglePage() {
@@ -418,7 +372,7 @@ function togglePage() {
 function selectView(key:string,path=''){
   scope.value=key
   folder.value=path
-  query.value=tag.value=kind.value=''
+  query.value=kb.value=kind.value=''
   hidden.value=false
 }
 function dismiss(){explicit.value=false;hidden.value=true}
@@ -451,8 +405,8 @@ function save(blob:Blob,name:string){
 }
 function exportRows(){
   const rows=checked.value.length?checked.value:filtered.value
-  const header=[w('name'),t('documentLibrary.fileName'),w('version'),w('folders'),w('tags'),w('updated'),w('state'),'Bytes']
-  const data=rows.map(d=>[d.title,d.file_name,d.current_version,d.folder_path||'',tagsFor(d).join(', '),date(d.updated_at),status(d),d.file_size])
+  const header=[w('name'),t('documentLibrary.fileName'),w('version'),w('folders'),t('documentLibrary.linkKnowledgeBases'),w('updated'),w('state'),'Bytes']
+  const data=rows.map(d=>[d.title,d.file_name,d.current_version,d.folder_path||'',(d.link_names || []).join(', '),date(d.updated_at),status(d),d.file_size])
   save(new Blob([csv([header,...data])],{type:'text/csv;charset=utf-8'}),t('documentLibrary.title')+'.csv')
 }
 function batchDownload(){void download(checked.value)}
@@ -522,9 +476,9 @@ async function apply(){
   --primary:var(--td-brand-color);
   --tint:color-mix(in srgb,var(--primary) 7%,var(--td-bg-color-container));
   --ink:color-mix(in srgb,var(--primary) 72%,var(--td-text-color-primary));
-  display:flex; flex-direction:column; min-height:100%; font-size:13px;
+  display:flex; flex-direction:column; height:100%; font-size:13px;
 }
-.top,.brand,.heading,.tools,.quick,.identity,.meta,.selection,.ops,footer,.switch,.drop,button {display:flex;align-items:center;gap:10px}
+.top,.brand,.heading,.tools,.quick,.identity,.meta,.selection,.ops,footer,.switch,button {display:flex;align-items:center;gap:10px}
 .top {padding:22px 28px 20px; flex-wrap:wrap; border-bottom:1px solid var(--line)}
 .brand {gap:13px; margin-right:auto}
 h1,h2,h3 {margin:0;line-height:1.45;font-weight:630}
@@ -537,8 +491,9 @@ button:focus-visible,input:focus-visible {outline:2px solid var(--primary);outli
 .icon:hover,.utility:hover,.selection button:hover,.name .doc-title:hover {color:var(--ink)}
 .icon:hover,nav button:hover,.shortcuts button:hover {background:var(--soft)}
 .utility {font-size:12px;gap:5px;color:var(--muted)}
-.workspace {flex:1;display:grid;grid-template-columns:198px minmax(0,1fr);align-items:start;position:relative}
+.workspace {flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:198px minmax(0,1fr);align-items:start;position:relative}
 .workspace:has(aside) {grid-template-columns:198px minmax(0,1fr) 288px}
+nav,.center,aside {min-height:0;overflow-y:auto;overscroll-behavior:contain}
 nav,aside {padding:18px 14px;box-sizing:border-box;align-self:stretch}
 nav {border-right:1px solid var(--line);background:color-mix(in srgb,var(--soft) 35%,transparent)}
 nav section+section {border-top:1px solid var(--line);margin-top:16px;padding-top:15px}
@@ -553,7 +508,7 @@ nav :deep(.t-icon),.shortcuts :deep(.t-icon) {font-size:16px;flex:none}
 .dot,.status i {width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
 .dot {margin:0 5px}
 .blue {--accent:#5482da}.jade {--accent:#23ae82}.coral {--accent:#ed785b}.purple {--accent:#9177da}
-.center {min-width:0;padding:22px 24px;container:files / inline-size}
+.center {align-self:stretch;min-width:0;padding:22px 24px;container:files / inline-size}
 .spacer {flex:1}
 .heading,.selection,.tools {flex-wrap:wrap}
 .number,.meta b {border-radius:6px;padding:2px 7px;font-size:12px;background:var(--td-brand-color-light);color:var(--ink);font-weight:550}
@@ -573,8 +528,6 @@ nav :deep(.t-icon),.shortcuts :deep(.t-icon) {font-size:16px;flex:none}
 .labels { flex-wrap:wrap; font-size:12px; text-align:left; }
 .chip,.add { padding:2px 7px; line-height:17px; border-radius:5px; overflow-wrap:anywhere; }
 .chip { background:var(--td-brand-color-light); color:var(--ink); }
-.doc-tags .chip { background:var(--td-bg-color-secondarycontainer); color:var(--td-text-color-secondary); }
-.doc-tags { flex:1; }
 .doc-links { justify-self:start; }
 .labels :deep(.t-icon) { flex:none; font-size:13px; color:inherit; }
 .add { color:var(--muted); }
@@ -619,8 +572,6 @@ input[type=checkbox]{margin:0;accent-color:var(--primary);height:14px;width:14px
 .center:has(.grid) .headrow {display:flex}
 .center:has(.grid) .headrow span:not(:nth-child(2)) {display:none}
 .center :deep(.t-pagination) {margin-top:18px;flex-wrap:wrap;gap:6px}
-.drop {width:100%;justify-content:center;gap:8px;border:1px dashed var(--td-component-border);border-radius:10px;color:var(--muted);font-size:13px;padding:20px;margin:24px 0;background:color-mix(in srgb,var(--soft) 30%,transparent)}
-.drop:hover {color:var(--ink);background:var(--tint);border-color:var(--primary)}
 aside {border-left:1px solid var(--line);padding:18px 22px;min-width:0;background:var(--td-bg-color-container)}
 .art {display:grid;place-items:center;height:144px;margin:16px 0;border-radius:12px;background:radial-gradient(color-mix(in srgb,var(--accent) 15%,transparent) .85px,transparent 1px) 0 0 / 13px 13px,linear-gradient(120deg,color-mix(in srgb,var(--accent) 7%,transparent),color-mix(in srgb,var(--accent) 13%,transparent))}
 .paper {transform:scale(2.15) rotate(-5deg);filter:drop-shadow(1px 3px 4px #20365821)}
@@ -657,7 +608,9 @@ footer {justify-content:flex-end;margin-top:18px}
  aside.opened {display:block;position:absolute;right:0;top:0;z-index:5;width:min(315px,96%);max-height:80vh;overflow-y:auto;box-shadow:-8px 10px 25px #14284316}
 }
 @media (max-width:800px) {
- .workspace:has(aside),.workspace {display:block}
+ .workspace:has(aside),.workspace {display:flex;flex-direction:column;align-items:stretch}
+ .center {flex:1}
+ nav {flex:none}
  .top,.center {padding:16px}
  .brand {width:100%}
  nav,nav section {display:flex;align-items:center;gap:4px}

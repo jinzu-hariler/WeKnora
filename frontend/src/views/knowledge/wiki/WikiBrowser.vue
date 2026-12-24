@@ -169,6 +169,9 @@
                         </t-button>
                       </template>
                       <template v-else>
+                        <WikiFactReview v-if="props.canReview && selectedPage.status === 'published'"
+                          :key="selectedPage.id" :kb="knowledgeBaseId" :page="selectedPage" :refresh="refreshSelectedPage"
+                          @source="emit('open-source-doc', $event)" />
                         <AssistantActionsButton icon-only :label="$t('assistant.actions.readContent')"
                           :actions="readingAssistantActions" />
                         <t-tooltip v-if="props.canEdit" :content="$t('knowledgeEditor.wikiBrowser.editBtn')"
@@ -409,6 +412,7 @@ import { marked, Renderer, type Tokens } from 'marked'
 import { ensureLiteralSingleTildeOnGlobalMarked } from '@/utils/markedLiteralTilde'
 import { MessagePlugin } from 'tdesign-vue-next'
 import WikiDocumentRecovery from './WikiDocumentRecovery.vue'
+import WikiFactReview from './WikiFactReview.vue'
 import WikiSidebar from './WikiSidebar.vue'
 import { useWikiReaderNavigation } from './useWikiReaderNavigation'
 import { sanitizeMarkdownHTML } from '@/utils/security'
@@ -467,6 +471,7 @@ const props = defineProps<{
   // 对应后端 g.OwnedWikiKBOrAdmin() 守卫（KB creator OR Admin+ OR
   // org-share editor）。父组件没传时按 false 兜底，避免漏 gate。
   canEdit?: boolean
+  canReview?: boolean
 }>()
 
 const emit = defineEmits<{

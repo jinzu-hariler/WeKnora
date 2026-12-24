@@ -131,13 +131,11 @@ func (h *DocumentLibraryHandler) TestMediaAgent(c *gin.Context) {
 	if payload != "" {
 		_ = json.Unmarshal([]byte(payload), &data)
 	}
-	c.JSON(200, gin.H{"success": true, "data": gin.H{"preview": data, "problem": problem}})
+	c.JSON(200, gin.H{"success": true, "data": gin.H{"preview": deliveryPreview(mediaDeliveries(data, mediaDirectory(v.TenantID))), "problem": problem}})
 }
 
 func (h *DocumentLibraryHandler) runMedia(c *gin.Context, v mediaSource, a mediaAgent, kind string) (string, string) {
-	if a.ModelID != "" {
-		v.ModelID = a.ModelID
-	}
+	v.ModelID = a.ModelID
 	start := time.Now()
 	payload, problem := h.extractMedia(c, v, a, kind == "test")
 	search := "off"
@@ -148,6 +146,9 @@ func (h *DocumentLibraryHandler) runMedia(c *gin.Context, v mediaSource, a media
 		} else {
 			search = "queued"
 		}
+	}
+	if c.Request.Context().Err() == context.Canceled {
+		return "", "cancelled"
 	}
 	run := mediaRun{uuid.NewString(), v.TenantID, v.KnowledgeID, v.ID, start.Unix(), time.Since(start).Milliseconds(), v.ModelID, kind, problem, search}
 	if h.db.Create(&run).Error != nil {

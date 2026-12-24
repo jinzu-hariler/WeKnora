@@ -48,6 +48,8 @@ func RegisterDocumentLibraryRoutes(r *gin.RouterGroup, h *handler.DocumentLibrar
 	group.PUT("/media-agent/:kb", g.Admin(), g.KBAccessWrite("kb"), h.SetMediaAgent)
 	group.POST("/media-agent/:kb/:knowledge/:version/web-preview", g.Admin(), g.KBAccessWrite("kb"), h.PreviewMediaWeb)
 	group.POST("/media-agent/:kb/:knowledge/:version/test", g.Admin(), g.KBAccessWrite("kb"), h.TestMediaAgent)
+	read.GET("/business-agents", g.Admin(), h.BusinessAgents)
+	group.PUT("/business-agents", g.Admin(), h.BusinessAgents)
 	read.GET("/routing", g.Admin(), h.GetRoutingAgent)
 	group.PUT("/routing", g.Admin(), h.SetRouting)
 	group.POST("/:id/versions/:version/reparse", g.Contributor(), h.ReparseDocument)
@@ -55,6 +57,12 @@ func RegisterDocumentLibraryRoutes(r *gin.RouterGroup, h *handler.DocumentLibrar
 	group.POST("/manage", g.Contributor(), h.ManageLibrary)
 	read.GET("/:id/links", g.Viewer(), h.ListLinks)
 	read.GET("/:id/versions/:version/download", g.Viewer(), h.DownloadVersion)
+	group.POST("/pending", g.Contributor(), h.StageLibraryUpload)
+	read.GET("/pending", g.Contributor(), h.ListPendingUploads)
+	read.GET("/pending/:pending/download", g.Contributor(), h.DownloadPendingUpload)
+	read.POST("/pending/:pending/check", g.Contributor(), h.CheckPendingUpload)
+	group.POST("/pending/:pending/confirm", g.Contributor(), h.ConfirmPendingUpload)
+	group.POST("/pending/:pending/skip", g.Contributor(), h.SkipPendingUpload)
 	read.POST("/candidates", g.Viewer(), h.Candidates)
 	read.POST("/conflicts", g.Viewer(), h.PossibleConflicts)
 	group.POST("", g.Contributor(), h.Upload)
@@ -450,6 +458,9 @@ func RegisterWikiPageRoutes(r *gin.RouterGroup, wikiHandler *handler.WikiPageHan
 		wiki.POST("/auto-fix", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.AutoFix)
 
 		// Issues
+		wikiRead.GET("/fact-agent", g.Admin(), g.KBAccessWrite("kb_id"), wikiHandler.FactAgent)
+		wiki.PUT("/fact-agent", g.Admin(), g.KBAccessWrite("kb_id"), wikiHandler.FactAgent)
+		wiki.POST("/fact-review", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.FactReview)
 		wikiRead.GET("/issues", g.Viewer(), g.KBAccessRead("kb_id"), wikiHandler.ListIssues)
 		wiki.PUT("/issues/:issue_id/status", g.OwnedWikiKBOrAdmin(), g.KBAccessWrite("kb_id"), wikiHandler.UpdateIssueStatus)
 	}

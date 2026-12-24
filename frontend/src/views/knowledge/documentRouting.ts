@@ -1,4 +1,4 @@
-import type { LibraryDocument as Doc, RoutingSettings } from '@/api/document-library'
+import type { LibraryDocument as Doc, RoutingAgent, RoutingSettings } from '@/api/document-library'
 
 function eligible(d: Doc) {
   return !d.recycled_at && d.current_version === d.effective_version && d.parse_status === 'ready' && d.routing?.state !== 'running'
@@ -25,4 +25,11 @@ export function missingTargets(d: Doc, config: RoutingSettings) {
 export function needsReview(d: Doc, config: RoutingSettings) {
   return !!d.routing && d.routing.state !== 'dismissed' && eligible(d) &&
     (!recommendations(d, config).length || !!missingTargets(d, config).length)
+}
+
+export function agentModelOptions(agent: Pick<RoutingAgent, 'models' | 'fallback'> | undefined, label: string) {
+  return [
+    { label: label + ' · ' + (agent?.fallback || '—'), value: '' },
+    ...(agent?.models ?? []).map(model => ({ label: model.name, value: model.id })),
+  ]
 }

@@ -41,7 +41,12 @@
         </div>
         <t-empty v-if="!loading && !filtered.length" />
       </div>
-      <pre v-if="content">{{ content }}</pre>
+      <section v-if="content" class="delivery-preview">
+        <t-select v-if="deliveries.length>1" v-model="publisher" aria-label="选择媒体" :options="deliveries.map((d,i)=>({label:d.media_info.media+' · '+d.media_placement_info.length+' 条',value:i}))" />
+        <t-alert v-if="missingPublisher" theme="warning" :message="m('missingPublisher')" />
+        <t-alert v-if="missingPlacements" theme="warning" :message="m('missingPlacements')" />
+        <pre>{{ content }}</pre>
+      </section>
     </div>
   </t-dialog>
 </template>
@@ -61,14 +66,21 @@ const m=(key:string)=>t('documentLibrary.mediaExport.'+key)
 const statuses=['all','queued','running','ready','review','failed']
 const reason=(code:string)=>m(['no_text','image_pages','evidence','no_records','truncated','invalid_json'].includes(code)?code:'model')
 const visible=ref(false),failed=ref(false),loading=ref(false)
-const query=ref(''),filter=ref('all'),busy=ref(''),selected=ref(''),content=ref('')
+const query=ref(''),filter=ref('all'),busy=ref(''),selected=ref('')
+type Delivery={media_info:{media:string|null};media_placement_info:unknown[]}
+const deliveries=ref<Delivery[]>([]),publisher=ref(0)
+const current=computed(()=>deliveries.value[publisher.value])
+const content=computed(()=>current.value?JSON.stringify(current.value,null,2):'')
 const rows=ref<Row[]>([])
+const missingPublisher=computed(()=>!current.value?.media_info.media)
+const missingPlacements=computed(()=>!current.value?.media_placement_info.length)
 const finished=(r:Row)=>['review','ready'].includes(r.state)
 const ready=(r:Row)=>finished(r)||r.has_result
 const available=computed(()=>rows.value.filter(finished).length)
-const webFilters=['all','enriched','noAdditions','pendingWeb','error']
+const webFilters=['all','enriched','legacy','noAdditions','pendingWeb','error']
 const webFilter=ref('all')
 function webGroup(r:Row){
+  if(r.web_state==='legacy')return 'legacy'
   if(['enriched','partial'].includes(r.web_state))return 'enriched'
   if(!r.web_state||['queued','running'].includes(r.web_state))return 'pendingWeb'
   return r.web_state==='error'?'error':'noAdditions'
@@ -85,7 +97,8 @@ function close(){
   clearTimeout(timer)
   visible.value=loading.value=false
   rows.value=[]
-  query.value=selected.value=content.value=''
+  query.value=selected.value=''
+  deliveries.value=[]
   webFilter.value=filter.value='all'
 }
 const enabled=ref(false)
@@ -109,7 +122,7 @@ async function load(){
     const result=await get<{data:Row[]}>(base())
     if(run!==epoch)return
     rows.value=result.data
-    if(!rows.value.some(r=>r.version_id===selected.value&&ready(r)))selected.value=content.value=''
+    if(!rows.value.some(r=>r.version_id===selected.value&&ready(r))){selected.value='';deliveries.value=[]}
     failed.value=false
   }catch{if(run===epoch)failed.value=true}
   finally{
@@ -122,10 +135,12 @@ async function load(){
 async function view(r:Row){
   const run=epoch
   selected.value=r.version_id
-  content.value=''
+  deliveries.value=[]
+  publisher.value=0
   try{
-    const data=await get(url(r))
-    if(run===epoch&&selected.value===r.version_id)content.value=JSON.stringify(data,null,2)
+    const data=await get<Delivery|Delivery[]>(url(r))
+    if(run!==epoch||selected.value!==r.version_id)return
+    deliveries.value=Array.isArray(data)?data:[data]
   }catch{MessagePlugin.error(m('error'))}
 }
 function saveFile(blob:Blob,name:string){
@@ -152,10 +167,9 @@ async function batch(){
       bytes+=part.size
       if(bytes>900*1024*1024){MessagePlugin.warning(m('limit'));return}
       const pair=await JSZip.loadAsync(part,{checkCRC32:true})
-      const text=await pair.file('media.json')?.async('string')
-      if(!text)throw Error()
-      const data=JSON.parse(text)
-      const src=data.source
+      const metadata=await pair.file('manifest.json')?.async('string')
+      if(!metadata)throw Error()
+      const {source:src,...details}=JSON.parse(metadata)
       if(src.document_id!==row.document_id||src.knowledge_id!==row.knowledge_id||src.version_id!==row.version_id||src.knowledge_base_id!==props.kb)throw Error()
       const original=await pair.file(src.original_path)?.async('arraybuffer')
       if(!original||original.byteLength!==src.size_bytes)throw Error()
@@ -163,8 +177,17 @@ async function batch(){
       if(Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')!==src.sha256)throw Error()
       const folder=row.document_id+'/v'+row.version+'/'
       bundle.file(folder+src.original_path,original)
-      bundle.file(folder+'media.json',text)
-      manifest.push({folder,web_state:data.web_search?.state,web_added:data.web_search?.added,stage:data.stage||'model',review_status:data.review_status,review_reason:data.review_reason,...src})
+      const files=details.media_files??[{path:'media.json'}]
+      if(!Array.isArray(files)||!files.length)throw Error()
+      for(const file of files){
+        if(!/^(media\.json|media\/\d+\.json)$/.test(file.path))throw Error()
+        const text=await pair.file(file.path)?.async('string')
+        if(!text)throw Error()
+        const data=JSON.parse(text)
+        if(!data.media_info || !Array.isArray(data.media_placement_info) || !data.publication_date)throw Error()
+        bundle.file(folder+file.path,text)
+      }
+      manifest.push({folder,...details,...src})
     }
     bundle.file('manifest.json',JSON.stringify(manifest,null,2))
     const output=await bundle.generateAsync({type:'blob',streamFiles:true})
@@ -194,6 +217,7 @@ async function retry(r:Row){
 .tools{flex-wrap:wrap}.tools span{margin-left:auto}
 .hint,.state{color:var(--td-text-color-secondary);font-size:12px;margin:8px 0}
 .split{height:58vh;align-items:stretch}
+.delivery-preview{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px}
 .items,pre{flex:1;min-width:0;overflow:auto}
 .item{justify-content:space-between;padding:12px;border-bottom:1px solid var(--td-component-stroke);overflow-wrap:anywhere}
 .state{margin:5px 0 0}.ready{color:var(--td-success-color)}.review{color:var(--td-warning-color)}.failed{color:var(--td-error-color)}

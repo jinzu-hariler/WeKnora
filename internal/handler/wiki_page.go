@@ -17,10 +17,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // WikiPageHandler handles HTTP requests for wiki page operations
 type WikiPageHandler struct {
+	db              *gorm.DB
+	models          interfaces.ModelService
 	recoveryService *service.WikiRecoveryService
 	wikiService     interfaces.WikiPageService
 	kbService       interfaces.KnowledgeBaseService
@@ -31,6 +34,7 @@ type WikiPageHandler struct {
 
 // NewWikiPageHandler creates a new wiki page handler
 func NewWikiPageHandler(
+	db *gorm.DB, models interfaces.ModelService,
 	wikiService interfaces.WikiPageService,
 	kbService interfaces.KnowledgeBaseService,
 	lintService *service.WikiLintService,
@@ -38,7 +42,8 @@ func NewWikiPageHandler(
 	memoryService interfaces.MemoryService,
 	recoveryService *service.WikiRecoveryService,
 ) *WikiPageHandler {
-	return &WikiPageHandler{
+	h := &WikiPageHandler{
+		db: db, models: models,
 		wikiService:     wikiService,
 		kbService:       kbService,
 		lintService:     lintService,
@@ -46,6 +51,8 @@ func NewWikiPageHandler(
 		memoryService:   memoryService,
 		recoveryService: recoveryService,
 	}
+	go h.factLoop()
+	return h
 }
 
 // validateWikiKB validates that the KB exists and is a wiki type

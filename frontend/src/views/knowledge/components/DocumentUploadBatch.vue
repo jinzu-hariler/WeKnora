@@ -16,7 +16,7 @@
           {{ t(collapsed ? 'uploadTasks.expand' : 'uploadTasks.collapse') }}
         </t-button>
         <t-button v-if="!queue.unfinished && !queue.busy" size="small" variant="text" theme="default"
-          @click="queue.reset()">{{ t('uploadTasks.close') }}</t-button>
+          @click="queue.closeBatch()">{{ t('uploadTasks.close') }}</t-button>
       </div>
     </header>
     <progress :value="finished" :max="queue.items.length" :aria-label="t('uploadTasks.panelLabel')" />
@@ -33,7 +33,7 @@
           <t-button v-if="item.phase === 'failed' && item.file" size="small" variant="outline"
             @click="queue.retry([item])">{{ t('uploadTasks.retry') }}</t-button>
           <t-button v-if="['waiting', 'review', 'failed'].includes(item.phase)" size="small" variant="text"
-            theme="default" @click="queue.skip(item)">{{ t('documentLibrary.batch.skip') }}</t-button>
+            theme="default" @click="item.pendingId ? emit('skip',item) : queue.skip(item)">{{ t('documentLibrary.batch.skip') }}</t-button>
         </div>
         <small v-if="item.error || item.warning">{{ detail(item) }}</small>
       </div>
@@ -47,19 +47,20 @@ import { useI18n } from 'vue-i18n'
 import { useDocumentUploads } from '@/stores/documentUploads'
 import type { DocumentUpload } from '@/stores/documentUploadQueue'
 
-const emit = defineEmits<{ review: [item: DocumentUpload] }>()
+const emit = defineEmits<{ review: [item: DocumentUpload]; skip: [item: DocumentUpload] }>()
 const { t } = useI18n()
 const queue = useDocumentUploads()
 const filter = ref<'all' | 'review' | 'failed'>('all')
 const collapsed = ref(false)
-const saved = computed(() => queue.items.filter(row => row.phase === 'saved').length)
+const saved = computed(() => queue.items.filter(row => row.phase === 'saved' || (row.phase === 'review' && row.pendingId)).length)
 const finished = computed(() => queue.items.filter(row => !row.file).length)
 const retryable = computed(() => queue.failed.filter(item => item.file))
-const visible = computed(() => filter.value === 'review' ? queue.pending
+const review = computed(() => queue.items.filter(item => item.phase === 'review'))
+const visible = computed(() => filter.value === 'review' ? review.value
   : filter.value === 'failed' ? queue.failed : queue.items)
 const tabs = computed(() => [
   { id: 'all', label: t('uploadTasks.filterAll'), count: queue.items.length },
-  { id: 'review', label: t('documentLibrary.batch.pending'), count: queue.pending.length },
+  { id: 'review', label: t('documentLibrary.batch.pending'), count: review.value.length },
   { id: 'failed', label: t('uploadTasks.legend.failed'), count: queue.failed.length },
 ] as const)
 
@@ -80,7 +81,7 @@ function label(item: DocumentUpload) {
   switch (item.phase) {
     case 'waiting': return t('uploadTasks.phaseWaiting')
     case 'checking': return t('documentLibrary.batch.checking')
-    case 'review': return t('documentLibrary.batch.pending')
+    case 'review': return t(item.pendingId ? 'documentLibrary.batch.staged' : 'documentLibrary.batch.pending')
     case 'uploading': return item.percent >= 100 ? t('uploadTasks.phaseSaving') : item.percent + '%'
     case 'saved': return t('documentLibrary.uploadSuccess')
     case 'failed': return t('uploadTasks.legend.failed')

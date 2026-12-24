@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, watch } from 'vue'
-import { findDocumentCandidates, listDocumentVersions, uploadLibraryDocument } from '@/api/document-library'
+import { findDocumentCandidates, stageOriginal, listDocumentVersions, uploadLibraryDocument } from '@/api/document-library'
 import { useAuthStore } from './auth'
 import { createDocumentUploadQueue } from './documentUploadQueue'
 
@@ -8,6 +8,7 @@ export const useDocumentUploads = defineStore('documentUploads', () => {
   const auth = useAuthStore()
   const queue = createDocumentUploadQueue({
     check: findDocumentCandidates,
+    stage: stageOriginal,
     latest: async id => (await listDocumentVersions(id)).data[0]?.version ?? 0,
     save: uploadLibraryDocument,
   })

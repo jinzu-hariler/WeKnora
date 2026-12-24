@@ -198,6 +198,8 @@ func TestWikiWriteRoutesDenyOutOfScopeAPIKeyKB(t *testing.T) {
 		{http.MethodPost, "/api/v1/knowledgebase/kb-other/wiki/rebuild-links"},
 		{http.MethodPost, "/api/v1/knowledgebase/kb-other/wiki/auto-fix"},
 		{http.MethodPost, "/api/v1/knowledgebase/kb-other/wiki/retry"},
+		{http.MethodPost, "/api/v1/knowledgebase/kb-other/wiki/fact-review"},
+		{http.MethodPut, "/api/v1/knowledgebase/kb-other/wiki/fact-agent"},
 		{http.MethodPut, "/api/v1/knowledgebase/kb-other/wiki/issues/1/status"},
 		{http.MethodPost, "/api/v1/knowledgebase/kb-other/wiki/revert"},
 	}

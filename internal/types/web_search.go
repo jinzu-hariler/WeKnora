@@ -80,9 +80,10 @@ func (c *WebSearchConfig) Scan(value interface{}) error {
 // WebSearchRequest is one search call. Tenant policy such as the blacklist is applied by the
 // resolved client, not carried here.
 type WebSearchRequest struct {
-	Query       string
-	MaxResults  int
-	IncludeDate bool
+	IncludeRawContent bool // Request page text separately from the search snippet when supported.
+	Query             string
+	MaxResults        int
+	IncludeDate       bool
 	// Filters must be empty unless the provider's capabilities include Filters.
 	Filters WebSearchFilters
 }

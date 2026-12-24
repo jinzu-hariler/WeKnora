@@ -101,7 +101,7 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 	pool, _ := db.DB()
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	require.NoError(t, db.AutoMigrate(&types.DocumentLibraryDocument{}, &types.DocumentLibraryVersion{}, &types.DocumentLibraryTerm{}, &types.DocumentLibraryLink{}, &routingSettings{}, &RoutingRun{}))
+	require.NoError(t, db.AutoMigrate(&businessAgentControl{}, &pendingUpload{}, &types.DocumentLibraryDocument{}, &types.DocumentLibraryVersion{}, &types.DocumentLibraryTerm{}, &types.DocumentLibraryLink{}, &routingSettings{}, &RoutingRun{}))
 	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases (id text, tenant_id integer, name text, type text DEFAULT 'document', is_temporary bool DEFAULT false, deleted_at datetime)").Error)
 	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name) VALUES ('a',1,'Advisor 知识库'),('m',1,'媒体信息点位库'),('old',1,'advisor_RAG知识库'),('other',2,'Advisor 知识库')").Error)
 	llm := &routingChat{started: make(chan string, 8), respond: make(chan string, 8)}
@@ -167,12 +167,14 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 	llm.respond <- bothRoutes
 	wait(id, "ready")
 	require.Empty(t, links(id))
+	var manualIDForQueue string
 	for _, mode := range []string{"manual", "auto"} {
 		c, w := request("", `{"advisor_id":"a","media_id":"m","mode":"`+mode+`"}`)
 		h.SetRouting(c)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		if mode == "manual" {
 			manual := upload("", "manual")
+			manualIDForQueue = manual
 			wait(manual, "")
 			require.NoError(t, db.Model(&types.DocumentLibraryVersion{}).Where("document_id=?", manual).Updates(map[string]any{"parse_status": "parse_failed", "effective_at": nil, "search_text_path": "", "content_hash": ""}).Error)
 			require.NoError(t, db.Model(&types.DocumentLibraryDocument{}).Where("id=?", manual).Update("effective_version", 0).Error)
@@ -189,6 +191,69 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 			require.Empty(t, llm.started)
 		}
 	}
+	// Saturate both slots. Simulate a fresh worker using only persisted state.
+	require.NoError(t, db.Exec("CREATE TABLE users(id TEXT,is_active BOOLEAN,deleted_at DATETIME)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE tenant_members(tenant_id INTEGER,user_id TEXT,role TEXT,status TEXT,deleted_at DATETIME)").Error)
+	require.NoError(t, db.Exec("INSERT INTO users VALUES ('tester',true,NULL)").Error)
+	require.NoError(t, db.Exec("INSERT INTO tenant_members VALUES (1,'tester','admin','active',NULL)").Error)
+	h.routingSlots <- struct{}{}
+	h.routingSlots <- struct{}{}
+	held := upload("", "durable")
+	<-h.routingSlots
+	<-h.routingSlots
+	var resumed RoutingRun
+	require.NoError(t, db.Where("document_id=?", held).Take(&resumed).Error)
+	require.Equal(t, "tester", resumed.Actor)
+	require.True(t, resumed.AutoLink)
+	require.Empty(t, llm.started)
+	llm.respond <- ""
+	h.resumeRoute(resumed)
+	expectInput("durable")
+	require.NoError(t, db.Where("document_id=?", held).Take(&resumed).Error)
+	require.True(t, decodeRoute(resumed.Result).Queued)
+	require.Greater(t, resumed.DueAt, time.Now().Unix())
+	h.resumeRoute(resumed)
+	require.Empty(t, llm.started)
+	require.NoError(t, db.Model(&resumed).UpdateColumn("due_at", time.Now().Unix()).Error)
+	llm.respond <- bothRoutes
+	h.resumeRoute(resumed)
+	expectInput("durable")
+	wait(held, "ready")
+	require.Equal(t, []string{"a", "m"}, links(held))
+	h.resumeRoute(resumed)
+	require.Empty(t, llm.started)
+	// An interrupted batch only recommends, even when the space is in auto mode.
+	h.routingSlots <- struct{}{}
+	h.routingSlots <- struct{}{}
+	batchCtx, batchResp := request(manualIDForQueue, `{"version":1}`)
+	h.ClassifyDocument(batchCtx)
+	<-h.routingSlots
+	<-h.routingSlots
+	require.Equal(t, 202, batchResp.Code)
+	var batchRun RoutingRun
+	require.NoError(t, db.Where("document_id=?", manualIDForQueue).Take(&batchRun).Error)
+	require.False(t, batchRun.AutoLink)
+	done := make(chan struct{})
+	go func() { h.resumeRoute(batchRun); close(done) }()
+	expectInput("manual")
+	h.resumeRoute(batchRun)
+	require.Empty(t, llm.started)
+	llm.respond <- bothRoutes
+	<-done
+	wait(manualIDForQueue, "ready")
+	require.Empty(t, links(manualIDForQueue))
+	h.routingSlots <- struct{}{}
+	h.routingSlots <- struct{}{}
+	revoked := upload("", "revoked")
+	<-h.routingSlots
+	<-h.routingSlots
+	var revokedJob RoutingRun
+	require.NoError(t, db.Where("document_id=?", revoked).Take(&revokedJob).Error)
+	require.NoError(t, db.Exec("UPDATE tenant_members SET role='viewer'").Error)
+	h.resumeRoute(revokedJob)
+	wait(revoked, "cancelled")
+	require.Empty(t, llm.started)
+	require.NoError(t, db.Exec("UPDATE tenant_members SET role='admin'").Error)
 	auto := upload("", "automatic")
 	expectInput("automatic")
 	llm.respond <- bothRoutes
@@ -199,14 +264,34 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 	llm.respond <- strings.Replace(bothRoutes, "92", "65", 1)
 	wait(low, "ready")
 	require.Empty(t, links(low))
+	exhausted := upload("", "exhausted")
+	expectInput("exhausted")
+	llm.respond <- ""
+	for attempt := 1; attempt <= 2; attempt++ {
+		var next RoutingRun
+		require.Eventually(t, func() bool {
+			return db.Where("document_id=?", exhausted).Take(&next).Error == nil && decodeRoute(next.Result).Queued
+		}, 3*time.Second, 10*time.Millisecond)
+		require.NoError(t, db.Model(&next).UpdateColumn("due_at", time.Now().Unix()).Error)
+		llm.respond <- ""
+		h.resumeRoute(next)
+		expectInput("exhausted")
+	}
+	wait(exhausted, "failed")
+	var terminal RoutingRun
+	require.NoError(t, db.Where("document_id=?", exhausted).Take(&terminal).Error)
+	require.Equal(t, int64(-1), terminal.DueAt)
+	require.Equal(t, 3, decodeRoute(terminal.Result).Attempt)
+	require.Equal(t, "timeout", decodeRoute(terminal.Result).Error)
+	require.Empty(t, links(exhausted))
 	failed := upload("", "timeout")
 	expectInput("timeout")
-	llm.respond <- ""
+	llm.respond <- "bad JSON"
 	wait(failed, "failed")
 	require.Empty(t, links(failed))
 	retry := upload("", "retry")
 	expectInput("retry")
-	llm.respond <- ""
+	llm.respond <- "bad JSON"
 	wait(retry, "failed")
 	for _, status := range []int{202, 409} {
 		ctx, rec := request(retry, `{"version":1,"retry":true}`)
@@ -240,7 +325,7 @@ func TestDocumentRoutingOnUpload(t *testing.T) {
 	c, w = request("", "")
 	h.GetRoutingAgent(c)
 	require.Equal(t, 200, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), `"error":"timeout"`)
+	require.Contains(t, w.Body.String(), `"error":"format"`)
 	require.Contains(t, w.Body.String(), `"kind":"test"`)
 	require.Empty(t, links(id))
 	c, w = request(id, `{"knowledge_base_id":"m","expected_version":1,"recommendation":"old-job"}`)

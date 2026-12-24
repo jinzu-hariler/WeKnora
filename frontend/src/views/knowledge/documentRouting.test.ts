@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { LibraryDocument as Doc, RoutingSettings } from '@/api/document-library'
-import { canClassify, recommendations, missingTargets, needsReview } from './documentRouting'
+import { agentModelOptions, canClassify, recommendations, missingTargets, needsReview } from './documentRouting'
 
 const settings: RoutingSettings = { mode: 'recommend', advisor_id: 'a', media_id: 'm' }
 const doc = {
@@ -42,4 +42,12 @@ test('only new and failed documents can invoke the model, including in batch and
   }
   assert.ok(!needsReview({...doc, routing: {...doc.routing!, state:'dismissed'}}, settings))
   assert.deepEqual(missingTargets({...doc,routing:{...doc.routing!,media_id:'old'}},settings),[])
+})
+
+test('agent model selection keeps the workspace default separate from explicit IDs', () => {
+  const agent = { fallback: 'qwen', models: [{ id: 'chat', name: 'GPT' }], config: { model_id: 'chat' } }
+  assert.deepEqual(agentModelOptions(agent, 'Default'), [
+    { label: 'Default · qwen', value: '' },
+    { label: 'GPT', value: 'chat' },
+  ])
 })

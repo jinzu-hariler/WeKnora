@@ -84,7 +84,7 @@ func TestLibraryDirectActivationAndSync(t *testing.T) {
 	pool, _ := db.DB()
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	require.NoError(t, db.AutoMigrate(&types.DocumentLibraryDocument{}, &types.DocumentLibraryVersion{}, &types.DocumentLibraryTerm{}, &types.DocumentLibraryLink{}, &types.Knowledge{}))
+	require.NoError(t, db.AutoMigrate(&pendingUpload{}, &types.DocumentLibraryDocument{}, &types.DocumentLibraryVersion{}, &types.DocumentLibraryTerm{}, &types.DocumentLibraryLink{}, &types.Knowledge{}))
 	h := &DocumentLibraryHandler{db: db, fileService: libraryCatalogFiles{filesvc.NewLocalFileService(t.TempDir(), "")}, tenantService: libraryTestTenants{}}
 	admin, editor := types.TenantRoleAdmin, types.TenantRoleContributor
 	docID := ""

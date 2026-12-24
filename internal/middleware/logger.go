@@ -195,6 +195,8 @@ func RequestID() gin.HandlerFunc {
 // knows fixed key names, and a value containing \" ends its match early.
 func skipsBodyLogging(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/document-library/media-agent/") ||
+		(strings.HasPrefix(path, "/api/v1/knowledgebase/") && strings.HasSuffix(path, "/wiki/fact-review")) ||
+		(strings.HasPrefix(path, "/api/v1/knowledgebase/") && strings.HasSuffix(path, "/wiki/fact-agent")) ||
 		strings.HasPrefix(path, "/api/v1/document-library/media/") ||
 		strings.HasPrefix(path, "/api/v1/local-browser/") ||
 		path == "/api/v1/me/browser" || strings.HasSuffix(path, "/local-browser") ||

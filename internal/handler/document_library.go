@@ -79,6 +79,10 @@ func NewDocumentLibraryHandler(
 		kbService: kbService, knowledgeService: knowledgeService,
 	}
 	h.startMediaExports()
+	go h.backfillPendingComparisons()
+	if h.models != nil {
+		go h.routeLoop()
+	}
 	return h
 }
 
@@ -234,6 +238,23 @@ func (h *DocumentLibraryHandler) Candidates(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "文件读取失败或文件过大"})
 		return
 	}
+	h.candidatesForBody(c, header.Filename, body)
+}
+
+func (h *DocumentLibraryHandler) candidatesForBody(c *gin.Context, name string, body []byte) {
+	result, preview, err := h.compareLibraryBody(c, name, body)
+	if err != nil {
+		revisionError(c, 500, "候选文档检索失败")
+		return
+	}
+	if c.PostForm("include_preview") != "true" || len(result.Data) == 0 {
+		preview = ""
+	}
+	c.Header("Cache-Control", "no-store")
+	sendComparison(c, result, preview)
+}
+
+func (h *DocumentLibraryHandler) compareLibraryBody(c *gin.Context, name string, body []byte) (*pendingComparison, string, error) {
 	db := h.db.WithContext(c.Request.Context())
 	tenant := documentLibraryTenant(c)
 	fileHash := libraryHash(body)
@@ -242,29 +263,31 @@ func (h *DocumentLibraryHandler) Candidates(c *gin.Context) {
 	contentHash := ""
 	var preview string
 	if err == nil && duplicate == nil {
-		parsed, parseErr := h.readDocument(c, header.Filename, body)
+		parsed, parseErr := h.readDocument(c, name, body)
 		if parseErr == nil {
 			contentHash = libraryContentHash(parsed)
 			preview = parsed
 			duplicate, err = libraryDuplicate(db, tenant, "", contentHash)
 			if err == nil && duplicate == nil {
-				rows, err = h.libraryMatches(c, header.Filename, parsed)
+				rows, err = h.libraryMatches(c, name, parsed)
 			}
 		}
 	}
 	if err != nil {
-		revisionError(c, 500, "候选文档检索失败")
-		return
+		return nil, "", err
 	}
 	if duplicate != nil {
 		rows = append(rows, *duplicate)
 	}
-	response := gin.H{"success": true, "data": rows, "file_hash": fileHash, "content_hash": contentHash}
-	if c.PostForm("include_preview") == "true" && preview != "" && len(rows) > 0 {
-		response["preview"], response["truncated"] = libraryPreview(preview)
-		c.Header("Cache-Control", "no-store")
+	status := "unmatched"
+	if contentHash == "" {
+		status = "parse_failed"
 	}
-	c.JSON(200, response)
+	if len(rows) > 0 && rows[0].MatchPercent >= 80 {
+		status = "matched"
+	}
+	preview, truncated := libraryPreview(preview)
+	return &pendingComparison{Data: rows, FileHash: fileHash, ContentHash: contentHash, Status: status, Truncated: truncated}, preview, nil
 }
 
 // PossibleConflicts returns related clauses for review. Only explicit business rules can hold a release.
@@ -449,21 +472,32 @@ func nonNumericDocumentTerms(content string) map[string]struct{} {
 // Upload stores original bytes in the tenant's object storage and appends one
 // immutable version to a document. document_id is omitted for a new document.
 func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
+	name, body, ok := libraryUploadBody(c)
+	if ok {
+		h.saveLibraryVersion(c, name, body, nil)
+	}
+}
+
+func libraryUploadBody(c *gin.Context) (string, []byte, bool) {
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请选择要上传的文件"})
-		return
+		return "", nil, false
 	}
 	defer file.Close()
 	if header.Size <= 0 || header.Size > maxDocumentLibraryUploadSize {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "文件大小必须大于 0 且不能超过 100 MB"})
-		return
+		return "", nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(file, maxDocumentLibraryUploadSize+1))
 	if err != nil || len(body) == 0 || len(body) > maxDocumentLibraryUploadSize {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "文件读取失败或文件过大"})
-		return
+		return "", nil, false
 	}
+	return filepath.Base(header.Filename), body, true
+}
+
+func (h *DocumentLibraryHandler) saveLibraryVersion(c *gin.Context, name string, body []byte, pending *pendingUpload) {
 	tenantID := documentLibraryTenant(c)
 	documentID := strings.TrimSpace(c.PostForm("document_id"))
 	pathDocumentID := strings.TrimSpace(c.Param("id"))
@@ -476,7 +510,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 	}
 	title := strings.TrimSpace(c.PostForm("title"))
 	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(header.Filename), filepath.Ext(header.Filename))
+		title = strings.TrimSuffix(name, filepath.Ext(name))
 	}
 	var document types.DocumentLibraryDocument
 	if documentID != "" {
@@ -488,14 +522,18 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 			title = document.Title
 		}
 	} else {
-		folder, ok := libraryFolder(c.PostForm("folder"))
+		rawFolder := c.PostForm("folder")
+		if pending != nil {
+			rawFolder = pending.FolderPath
+		}
+		folder, ok := libraryFolder(rawFolder)
 		if !ok {
 			revisionError(c, 400, "目录无效")
 			return
 		}
 		document = types.DocumentLibraryDocument{ID: uuid.NewString(), TenantID: tenantID, Title: title, Tags: "[]", FolderPath: folder}
 	}
-	parsed, parseErr := h.readDocument(c, header.Filename, body)
+	parsed, parseErr := h.readDocument(c, name, body)
 	fileHash := libraryHash(body)
 	contentHash := libraryContentHash(parsed)
 	if parseErr != nil {
@@ -512,18 +550,26 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无法连接文档存储"})
 		return
 	}
-	storageName := fmt.Sprintf("doclib-%s-v%d-%s", uploadID, versionNumber, filepath.Base(header.Filename))
-	objectPath, err := storage.SaveBytes(c.Request.Context(), body, tenantID, storageName, false)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "文件写入对象存储失败"})
-		return
+	var objectPath string
+	if pending != nil {
+		// Transfer ownership only when the version transaction commits.
+		objectPath = pending.ObjectPath
+	} else {
+		storageName := fmt.Sprintf("doclib-%s-v%d-%s", uploadID, versionNumber, name)
+		objectPath, err = storage.SaveBytes(c.Request.Context(), body, tenantID, storageName, false)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "文件写入对象存储失败"})
+			return
+		}
 	}
 	searchTextPath := ""
 	if strings.TrimSpace(parsed) != "" {
 		searchTextPath, err = storage.SaveBytes(c.Request.Context(), []byte(parsed), tenantID,
 			fmt.Sprintf("doclib-%s-v%d-search.txt", uploadID, versionNumber), false)
 		if err != nil {
-			_ = storage.DeleteFile(c.Request.Context(), objectPath)
+			if pending == nil {
+				_ = storage.DeleteFile(c.Request.Context(), objectPath)
+			}
 			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "文档检索文本保存失败"})
 			return
 		}
@@ -536,7 +582,7 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 	}
 	version := types.DocumentLibraryVersion{
 		ID: uploadID, DocumentID: document.ID, TenantID: tenantID, Version: versionNumber,
-		FileName: filepath.Base(header.Filename), FileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(header.Filename)), "."),
+		FileName: name, FileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), "."),
 		FileSize: int64(len(body)), FileHash: fileHash, ContentHash: contentHash, ObjectPath: objectPath,
 		SearchTextPath: searchTextPath, ParseStatus: parseStatus, CreatedBy: createdBy,
 	}
@@ -557,6 +603,9 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 					return err
 				}
 			}
+		}
+		if err := consumePending(tx, tenantID, fileHash, pending); err != nil {
+			return err
 		}
 		var lookupErr error
 		duplicate, lookupErr = libraryDuplicate(tx, tenantID, fileHash, contentHash)
@@ -581,9 +630,15 @@ func (h *DocumentLibraryHandler) Upload(c *gin.Context) {
 		return indexLibraryText(tx, version, parsed)
 	})
 	if txErr != nil {
-		_ = storage.DeleteFile(c.Request.Context(), objectPath)
+		if pending == nil {
+			_ = storage.DeleteFile(c.Request.Context(), objectPath)
+		}
 		if searchTextPath != "" {
 			_ = storage.DeleteFile(c.Request.Context(), searchTextPath)
+		}
+		if errors.Is(txErr, errReviewRequired) {
+			revisionError(c, 409, "待核验状态已变化，请刷新后从「需要处理」核对文档")
+			return
 		}
 		if errors.Is(txErr, duplicateFound) {
 			c.JSON(200, gin.H{"success": true, "data": gin.H{"duplicate": duplicate, "content_hash": contentHash}})
@@ -768,14 +823,18 @@ func (h *DocumentLibraryHandler) createLibraryLink(c *gin.Context, id, kbID stri
 	if err != nil {
 		return http.StatusBadGateway, nil, "无法读取文档原件"
 	}
-	fileHeader, cleanup, err := multipartHeader(version.FileName, body)
+	copyName, body, err := knowledgeWordCopy(c.Request.Context(), version.FileName, body)
+	if err != nil {
+		return http.StatusBadGateway, nil, err.Error()
+	}
+	fileHeader, cleanup, err := multipartHeader(copyName, body)
 	if err != nil {
 		return http.StatusInternalServerError, nil, "文档无法交给解析流程"
 	}
 	defer cleanup()
 	metadata := map[string]string{"document_library_id": document.ID, "document_library_version": fmt.Sprint(version.Version)}
 	knowledge, createErr := h.knowledgeService.CreateKnowledgeFromFile(writeCtx, kbID, fileHeader,
-		metadata, nil, version.FileName, nil, "document_library", nil)
+		metadata, nil, copyName, nil, "document_library", nil)
 	var duplicate *types.DuplicateKnowledgeError
 	// A recommendation must not adopt a pre-existing, unrelated KB file:
 	// future versions would replace an original outside this library.
@@ -836,11 +895,8 @@ func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, docume
 	if len(links) == 0 {
 		return false
 	}
-	fileHeader, cleanup, err := multipartHeader(fileName, body)
-	if err != nil {
-		return true
-	}
-	defer cleanup()
+	var fileHeader *multipart.FileHeader
+	var prepareErr error
 	for _, link := range links {
 		if (link.SyncedVersion == version && link.SyncStatus == "synced") || (link.PendingVersion == version && link.SyncStatus == "processing") {
 			continue
@@ -850,7 +906,18 @@ func (h *DocumentLibraryHandler) syncLinkedKnowledgeBases(c *gin.Context, docume
 			return true
 		}
 		metadata := map[string]string{"document_library_id": documentID, "document_library_version": fmt.Sprint(version)}
+		if fileHeader == nil && prepareErr == nil {
+			fileName, body, prepareErr = knowledgeWordCopy(c.Request.Context(), fileName, body)
+			if prepareErr == nil {
+				var cleanup func()
+				fileHeader, cleanup, prepareErr = multipartHeader(fileName, body)
+				defer cleanup()
+			}
+		}
 		writeCtx, replaceErr := h.linkWriteContext(c, link.KnowledgeBaseID)
+		if replaceErr == nil {
+			replaceErr = prepareErr
+		}
 		var knowledge *types.Knowledge
 		if replaceErr == nil {
 			var owned types.Knowledge
@@ -1112,6 +1179,9 @@ func (h *DocumentLibraryHandler) DownloadVersion(c *gin.Context) {
 
 func (h *DocumentLibraryHandler) readDocument(c *gin.Context, fileName string, body []byte) (string, error) {
 	ctx := c.Request.Context()
+	if strings.EqualFold(filepath.Ext(fileName), ".docx") && binaryWordDocument(body) {
+		fileName = wordCopyName(fileName)
+	}
 	fileType := strings.TrimPrefix(strings.ToLower(filepath.Ext(fileName)), ".")
 	reader, err := docparser.NewReader(ctx, "", fileType, false, docparser.ReaderDeps{Remote: h.documentReader})
 	if err != nil {

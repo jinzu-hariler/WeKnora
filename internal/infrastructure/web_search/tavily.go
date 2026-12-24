@@ -77,6 +77,9 @@ func (p *TavilyProvider) Search(
 		MaxResults: maxResults,
 	}
 
+	if request.IncludeRawContent {
+		reqBody.IncludeRawContent = "markdown"
+	}
 	bodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -118,6 +121,9 @@ func (p *TavilyProvider) Search(
 			Snippet: item.Content,
 			Source:  "tavily",
 		}
+		if request.IncludeRawContent {
+			result.Content = item.RawContent
+		}
 		if includeDate && item.PublishedDate != "" {
 			if t, err := time.Parse(time.RFC3339, item.PublishedDate); err == nil {
 				result.PublishedAt = &t
@@ -131,9 +137,10 @@ func (p *TavilyProvider) Search(
 
 // tavilySearchRequest defines the request body for Tavily search API
 type tavilySearchRequest struct {
-	APIKey     string `json:"api_key"`
-	Query      string `json:"query"`
-	MaxResults int    `json:"max_results"`
+	IncludeRawContent string `json:"include_raw_content,omitempty"`
+	APIKey            string `json:"api_key"`
+	Query             string `json:"query"`
+	MaxResults        int    `json:"max_results"`
 }
 
 // tavilySearchResponse defines the response structure for Tavily search API
@@ -144,6 +151,7 @@ type tavilySearchResponse struct {
 		URL           string  `json:"url"`
 		Content       string  `json:"content"`
 		Score         float64 `json:"score"`
+		RawContent    string  `json:"raw_content"`
 		PublishedDate string  `json:"published_date,omitempty"`
 	} `json:"results"`
 }

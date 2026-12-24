@@ -60,11 +60,17 @@
           </section>
         </div>
         <template v-if="tab === 'history'">
+          <div v-if="agent.progress" class="bar progress" role="status">
+            <span>{{ r('waitingSlot') }} {{ agent.progress.queued }}</span>
+            <span>{{ r('running') }} {{ agent.progress.running }}</span>
+            <span>{{ r('ready') }} {{ agent.progress.ready }}</span>
+            <span>{{ r('failed') }} {{ agent.progress.failed }}</span>
+          </div>
           <div v-if="!agent.runs?.length">{{ t('common.noData') }}</div>
           <section v-for="item in agent.runs" :key="item.id" class="run">
             <div class="bar">
               <strong>{{ item.title }} · V{{ item.version }}</strong>
-              <t-tag :theme="item.outcome.error || item.outcome.state === 'failed' ? 'danger' : 'default'">{{ r(item.outcome.state) }}</t-tag>
+              <t-tag :theme="item.outcome.error || item.outcome.state === 'failed' ? 'danger' : 'default'">{{ r(item.outcome.queued ? 'waitingSlot' : item.outcome.state) }}</t-tag>
             </div>
             <small>{{ r(item.kind) }} · {{ item.model || '—' }} · {{ item.started ? new Date(item.started*1000).toLocaleString() : '—' }}</small>
             <p v-if="item.outcome.error || item.outcome.state === 'failed'">{{ r(item.outcome.error || 'unknown') }}</p>
@@ -86,7 +92,7 @@ import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { getRoutingAgent, classifyDocument, listDocumentLibrary, updateRouting,
   type RoutingAgent, type RoutingSettings, type LibraryDocument } from '@/api/document-library'
-import { canClassify } from '../documentRouting'
+import { agentModelOptions, canClassify } from '../documentRouting'
 
 defineProps<{mode?: string;embedded?:boolean}>()
 defineExpose({open})
@@ -104,8 +110,7 @@ const sample=computed(()=>docs.value.find(d=>d.id===selected.value))
 const documents=computed(()=>docs.value.map(d=>({value:d.id,label:d.title+' · V'+d.current_version})))
 const modes=computed(()=>['manual','recommend','auto'].map(value=>({value,label:r(value)})))
 const bases=computed(()=>agent.value?.bases?.map(k=>({label:k.name,value:k.id})) || [])
-const models=computed(()=>[{label:r('fallback')+' · '+(agent.value?.fallback || '—'),value:''},
-  ...(agent.value?.models || []).map(m=>({label:m.name,value:m.id}))])
+const models=computed(()=>agentModelOptions(agent.value, r('fallback')))
 const slots=computed(()=>[
   {name:'Advisor',id:'advisor_id',rule:'advisor_rule'},
   {name:r('media'),id:'media_id',rule:'media_rule'},
@@ -149,6 +154,10 @@ function history(next:number,init=false){
     if(!data?.config) throw new Error(r('upgrade'))
     agent.value=data
     offset.value=next
+    clearTimeout(timer)
+    if(tab.value==='history' && (data.progress?.queued || data.progress?.running)){
+      timer=setTimeout(()=>{if(visible.value && tab.value==='history')void history(next)},5000)
+    }
     if(init) draft.value={...data.config}
   })
 }
@@ -203,6 +212,7 @@ function test(){
 .tabs button[aria-pressed=true] {color:var(--td-brand-color-active);background:var(--td-bg-color-container);box-shadow:0 1px 4px #0001;font-weight:600}
 .pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .pair section,.result {background:var(--td-bg-color-secondarycontainer);padding:14px;border-radius:10px}
+.progress {flex-wrap:wrap;padding:12px;background:var(--td-bg-color-secondarycontainer);border-radius:8px}
 .threshold,.bar {display:flex;flex-direction:row;gap:12px;align-items:center;justify-content:space-between}
 .bar {margin:10px 0;flex-wrap:wrap}
 .bar :deep(.t-select__wrap) {flex:1;min-width:170px}

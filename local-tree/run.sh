@@ -8,8 +8,8 @@ compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml -f 96
 case "$action" in
     down) "${compose[@]}" down --remove-orphans; exit ;;
     ps) "${compose[@]}" ps; exit ;;
-    up|prepare|config|build|dev-app|dev-frontend) ;;
-    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build|dev-app|dev-frontend]' >&2; exit 2 ;;
+    up|prepare|config|build|dev|dev-app|dev-frontend) ;;
+    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build|dev|dev-app|dev-frontend]' >&2; exit 2 ;;
 esac
 umask 077
 mkdir -p .private
@@ -29,18 +29,65 @@ fi
 if [[ $action == config ]]; then "${compose[@]}" config --services; exit; fi
 exec 9> .private/setup.lock
 flock -n 9 || { echo "Another setup is running" >&2; exit 1; }
-if [[ $action == dev-app ]]; then
-    bash dev-build.sh
-    "${compose[@]}" -f dev.yml up -d --wait --wait-timeout 160 --no-build --pull never --force-recreate app
-    exit
+if [[ $action == dev || $action == dev-app || $action == dev-frontend ]]; then
+    echo "Waiting for Docker in Ubuntu..."
+    for ((i=0; i<30; i++)); do
+        if docker info >/dev/null 2>&1; then break; fi
+        sleep 1
+    done
+    if ((i==30)); then echo "Docker did not become ready in WSL." >&2; exit 1; fi
 fi
-if [[ $action == dev-frontend ]]; then
+if [[ $action == dev || $action == dev-app ]]; then
+    binary="$HOME/.cache/weknora-tree-dev/WeKnora"
+    before=$(/usr/local/go/bin/go tool buildid "$binary" 2>/dev/null || true)
+    bash dev-build.sh
+    WEKNORA_DEV_BUILD_ID=$(/usr/local/go/bin/go tool buildid "$binary")
+    test -n "$WEKNORA_DEV_BUILD_ID"
+    export WEKNORA_DEV_BUILD_ID
+    if [[ $before == "$WEKNORA_DEV_BUILD_ID" ]]; then
+        echo "Reusing current backend executable."
+    else
+        echo "Backend build updated."
+    fi
+    compose+=(-f dev.yml)
+    echo "Starting dependencies and checking backend health..."
+    recreate=()
+    if [[ $action == dev-app ]]; then recreate=(--force-recreate); fi
+    if ! "${compose[@]}" up -d --wait --wait-timeout 160 --no-build --pull never "${recreate[@]}" app; then
+        echo "Backend or dependency failed. Check .\weknora.cmd ps and docker logs weknora-tree-app-1." >&2
+        exit 1
+    fi
+    if [[ $action == dev-app ]]; then exit; fi
+fi
+if [[ $action == dev || $action == dev-frontend ]]; then
+    if ! "${compose[@]}" exec -T app curl -fsS --max-time 10 http://localhost:8080/health -o /dev/null; then
+        echo "Backend not ready. Run .\weknora.cmd dev to start the full development environment." >&2
+        exit 1
+    fi
     # Do not let Compose replace the source backend with the packaged one.
+    echo "Starting Vite on port 9663..."
     "${compose[@]}" up -d --no-deps --no-build --pull never ui9663
-    curl --noproxy '*' -fsS --retry 15 --retry-delay 2 --retry-all-errors --max-time 10 \
-        http://127.0.0.1:9663/api/v1/auth/config -o /dev/null
-    echo "http://127.0.0.1:9663/login"
-    exit
+    url=http://127.0.0.1:9663
+    for ((i=0; i<30; i++)); do
+        if page=$(curl --noproxy '*' -fs --max-time 5 "$url/login") &&
+           [[ $page == *"/@vite/client"* && $page == *"/src/main.ts"* ]]; then break; fi
+        sleep 1
+    done
+    if ((i==30)); then echo "Vite did not serve /login. Check docker logs weknora-tree-ui9663-1." >&2; exit 1; fi
+    for ((i=0; i<15; i++)); do
+        code=$(curl --noproxy '*' -s --max-time 5 -o /dev/null -w '%{http_code}' "$url/api/v1/auth/config" || true)
+        if [[ $code == 200 ]]; then break; fi
+        sleep 2
+    done
+    if [[ $code != 200 ]]; then echo "Vite is up but /api/v1/auth/config returned HTTP $code. Check the app and ui9663 logs." >&2; exit 1; fi
+    echo "Ready: $url/login"
+    if [[ $action == dev-frontend ]]; then exit; fi
+    ui=$("${compose[@]}" ps -q ui9663)
+    test -n "$ui"
+    flock -u 9
+    exec 9>&-
+    echo "Keep this window open for WSL. To stop the project run .\weknora.cmd down in another window."
+    exec docker wait "$ui"
 fi
 if [[ $action == build ]]; then
     "${compose[@]}" build app

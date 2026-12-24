@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -136,6 +137,9 @@ func (h *DocumentLibraryHandler) SetRouting(c *gin.Context) {
 }
 
 type RoutingRun struct {
+	DueAt      int64  `json:"-" gorm:"default:-1"`
+	Actor      string `json:"-"`
+	AutoLink   bool   `json:"-"`
 	ID         string `json:"id" gorm:"primaryKey"`
 	TenantID   uint64 `json:"-"`
 	DocumentID string `json:"document_id"`
@@ -209,7 +213,26 @@ func (h *DocumentLibraryHandler) GetRoutingAgent(c *gin.Context) {
 	for i := range rows {
 		rows[i].Outcome = decodeRoute(rows[i].Result)
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"config": cfg, "models": options, "fallback": fallback, "bases": bases, "runs": rows, "more": more}})
+	var counts []struct{ Routing string }
+	if db.Model(&types.DocumentLibraryDocument{}).Select("routing").Where("tenant_id=? AND recycled_at IS NULL AND routing<>'' AND current_version=effective_version", tenant).Scan(&counts).Error != nil {
+		revisionError(c, 500, "分类进度读取失败")
+		return
+	}
+	progress := map[string]int{"queued": 0, "running": 0, "ready": 0, "failed": 0}
+	for _, row := range counts {
+		r := decodeRoute(row.Routing)
+		switch {
+		case r.State == "running" && r.Queued:
+			progress["queued"]++
+		case r.State == "running":
+			progress["running"]++
+		case r.State == "failed":
+			progress["failed"]++
+		case r.classified():
+			progress["ready"]++
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"progress": progress, "config": cfg, "models": options, "fallback": fallback, "bases": bases, "runs": rows, "more": more}})
 }
 
 // Never re-send an already classified revision to the model, even on rollback.
@@ -247,16 +270,29 @@ type routingError struct{ code string }
 func (e *routingError) Error() string { return e.code }
 
 func (h *DocumentLibraryHandler) finishRoute(v types.DocumentLibraryVersion, token string, result routeResult, model string) {
-	result.Finished = time.Now().Unix()
+	now := time.Now().Unix()
+	due := int64(-1)
+	var active routeResult
+	_ = json.Unmarshal([]byte(token), &active)
+	result.Attempt = active.Attempt
+	result.Finished = now
+	if result.Error == "timeout" && active.Attempt > 0 && active.Attempt < 3 {
+		result = active
+		result.Queued = true
+		result.Started = now
+		due = now + int64(15*active.Attempt)
+	}
 	_ = h.db.Transaction(func(tx *gorm.DB) error {
 		update := routeDoc(tx, v, token).UpdateColumn("routing", result.encode())
 		if update.Error != nil {
 			return update.Error
 		}
 		if update.RowsAffected == 0 {
+			due = -1
+			result.Queued = false
 			result.State = "cancelled"
 			result.Error = "stale"
 		}
-		return tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=?", v.TenantID, result.Job).Updates(map[string]any{"result": result.encode(), "model": model}).Error
+		return tx.Model(&RoutingRun{}).Where("tenant_id=? AND id=? AND result=?", v.TenantID, result.Job, token).Updates(map[string]any{"due_at": due, "result": result.encode(), "model": model}).Error
 	})
 }

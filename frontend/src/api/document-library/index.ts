@@ -106,6 +106,58 @@ export async function listDocumentLibrary(query = '', trash = false, offset = 0)
   return get<{ success: boolean; data: LibraryDocument[]; routing?: RoutingSettings; workspace?: boolean; direct_activation?: boolean; can_purge?: boolean; can_manage?: boolean; has_more?: boolean }>(`/api/v1/document-library${suffix ? `?${suffix}` : ''}`)
 }
 
+export interface PendingComparison {
+  status?: 'matched' | 'unmatched' | 'parse_failed'
+  data: LibraryCandidate[]
+  content_hash?: string
+}
+
+export interface PendingOriginal {
+  comparison?: PendingComparison
+  id: string
+  file_hash: string
+  file_name: string
+  folder_path: string
+  file_size: number
+}
+
+const pendingPath = '/api/v1/document-library/pending'
+
+export function listPendingOriginals() {
+  return get<{ data: PendingOriginal[] }>(pendingPath)
+}
+
+export async function stageOriginal(file: File, signal: AbortSignal): Promise<PendingOriginal> {
+  const form = new FormData()
+  form.append('file', file)
+  if (file.webkitRelativePath) form.append('folder', file.webkitRelativePath.split('/').slice(0, -1).join('/'))
+  return (await postUpload(pendingPath, form, undefined, { signal })).data
+}
+
+export function downloadPendingOriginal(id: string) {
+  return getDown(pendingPath + '/' + id + '/download')
+}
+
+export function checkOriginal(id: string, refresh = false) {
+  return post<PendingComparison & {preview?: string; truncated?: boolean}>(
+    pendingPath + '/' + id + '/check' + (refresh ? '?refresh=true' : ''), {}, { timeout: 180000 })
+}
+
+export function confirmOriginal(id: string, hash?: string, target?: LibraryCandidate) {
+  const form = new FormData()
+  form.append('action', target ? 'version' : 'new')
+  if (target) {
+    form.append('document_id', target.document_id)
+    form.append('base_version', String(target.version))
+  }
+  if (hash) form.append('confirm_content', hash)
+  return postUpload(pendingPath + '/' + id + '/confirm', form, undefined, { timeout: 180000 })
+}
+
+export function skipOriginal(id: string) {
+  return post(pendingPath + '/' + id + '/skip')
+}
+
 export async function findDocumentCandidates(file: File, signal?: AbortSignal) {
   const form = new FormData()
   form.append('file', file)
@@ -168,6 +220,7 @@ export async function listDocumentLinks(documentId: string) {
 
 type RouteChoice = { id: string; name: string }
 export interface RoutingAgent {
+  progress?: { queued: number; running: number; ready: number; failed: number }
   config: RoutingSettings
   models: RouteChoice[]
   fallback: string

@@ -18,10 +18,10 @@ fi
 
 out="$HOME/.cache/weknora-tree-dev"
 mkdir -p "$out"
-echo "Building ./cmd/server with AnyDoc from $PWD ..."
+# A stable output path lets Go validate the embedded build ID against the
+# complete build graph and skip linking when the executable is current.
+echo "Checking ./cmd/server with AnyDoc from $PWD ..."
 go build -mod=readonly -buildvcs=false -tags anydoc \
     -ldflags="-extld=/usr/bin/gcc -extldflags=-Wl,--no-keep-memory -X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn" \
-    -o "$out/WeKnora.next" ./cmd/server
-# Replace the inode only after a successful link. The old container keeps its mount.
-chmod 755 "$out/WeKnora.next"
-mv -f "$out/WeKnora.next" "$out/WeKnora"
+    -o "$out/WeKnora" ./cmd/server
+chmod 755 "$out/WeKnora"

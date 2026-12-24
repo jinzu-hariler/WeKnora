@@ -1,10 +1,13 @@
 import { computed, ref } from 'vue'
-import type { LibraryCandidate, LibraryConflict } from '../api/document-library'
+import type { LibraryCandidate, LibraryConflict, PendingOriginal } from '../api/document-library'
 
 type Phase = 'waiting' | 'checking' | 'review' | 'uploading' | 'saved' | 'failed' | 'skipped'
 
 export interface DocumentUpload {
   id: number
+  pendingId?: string
+  comparisonStatus?: NonNullable<PendingOriginal['comparison']>['status']
+  needsStaging?: boolean
   name: string
   file?: File
   phase: Phase
@@ -22,6 +25,7 @@ export interface DocumentUpload {
 }
 
 interface UploadApi {
+  stage?(file: File, signal: AbortSignal): Promise<PendingOriginal>
   check(file: File, signal: AbortSignal): Promise<{
     data: LibraryCandidate[]
     possible_conflicts?: LibraryConflict[]
@@ -46,7 +50,50 @@ export function createDocumentUploadQueue(api: UploadApi) {
   const saved = ref(0)
   let nextId = 0
   let session = new AbortController()
-  const pending = computed(() => items.value.filter(item => item.phase === 'review'))
+  // The batch may be closed independently of the server-side review inbox.
+  const inbox = ref<DocumentUpload[]>([])
+  const pending = computed(() => {
+    const current = items.value.filter(item => item.phase === 'review')
+    const ids = new Set(current.map(item => item.pendingId))
+    return [...current, ...inbox.value.filter(item => !ids.has(item.pendingId))]
+  })
+
+  function restorePending(rows: PendingOriginal[]) {
+    const active = new Set(rows.map(row => row.id))
+    for (const item of items.value) {
+      if (item.phase === 'review' && item.pendingId && !active.has(item.pendingId)) finish(item, 'skipped')
+    }
+    inbox.value = rows.map(row => ({
+      id: ++nextId, pendingId: row.id, name: [row.folder_path, row.file_name].filter(Boolean).join('/'),
+      fileHash: row.file_hash, phase: 'review' as const, percent: 100,
+      comparisonStatus: row.comparison?.status, contentHash: row.comparison?.content_hash,
+      candidates: row.comparison?.data.filter(row => row.kind === 'content' ||
+        (row.kind === 'version' && row.match_percent >= 80)) ?? [],
+    }))
+  }
+
+  function completePending(id: string, phase: 'saved' | 'skipped') {
+    inbox.value = inbox.value.filter(row => row.pendingId !== id)
+    for (const item of items.value) {
+      if (item.pendingId === id && item.phase === 'review') finish(item, phase)
+    }
+  }
+
+  async function hold(item: DocumentUpload, signal: AbortSignal) {
+    if (api.stage) {
+      item.needsStaging = true
+      const row = await api.stage(item.file!, signal)
+      if (signal.aborted) return
+      if (!row?.id) throw new Error('documentLibrary.uploadFailed')
+      item.pendingId = row.id
+      item.comparisonStatus = row.comparison?.status
+      item.needsStaging = false
+      item.file = undefined
+      item.preview = undefined
+      if (!inbox.value.some(i => i.pendingId === row.id)) inbox.value.push(item)
+    }
+    item.phase = 'review'
+  }
   const failed = computed(() => items.value.filter(item => item.phase === 'failed'))
   const unfinished = computed(() => items.value.some(item => item.file))
 
@@ -69,6 +116,8 @@ export function createDocumentUploadQueue(api: UploadApi) {
     const file = item.file!
     item.phase = 'checking'
     try {
+      // A failed staging request may already have committed. Never retry it as a new upload.
+      if (item.needsStaging) return await hold(item, signal)
       // Recheck a chosen target if another upload may have advanced it during review.
       let target = item.decision?.versionOf
       if (target && (!target.document_id || !Number.isInteger(target.version) || target.version < 1)) {
@@ -93,6 +142,8 @@ export function createDocumentUploadQueue(api: UploadApi) {
         const twin = item.fileHash && earlier.find(row => row.fileHash === item.fileHash)
         if (exact) return duplicateFile(item, exact.file_name)
         if (twin) return duplicateFile(item, twin.name)
+        const held = item.fileHash && inbox.value.find(row => row.fileHash === item.fileHash)
+        if (held) return duplicateFile(item, held.name)
         const sameText = item.contentHash && earlier.find(row => row.contentHash === item.contentHash)
         // Only new typed candidates can stop the queue. Legacy term hits and
         // possible_conflicts are retrieval hints, never evidence of identity.
@@ -115,8 +166,7 @@ export function createDocumentUploadQueue(api: UploadApi) {
         }
         if (signal.aborted) return
         if ((!target && item.candidates.length) || item.warning) {
-          item.phase = 'review'
-          return
+          return await hold(item, signal)
         }
         const possible = result.data.find(row => row.kind === 'version' && row.match_percent >= 75)
         if (possible) {
@@ -145,8 +195,7 @@ export function createDocumentUploadQueue(api: UploadApi) {
         item.candidates = [duplicate]
         item.warning = 'documentLibrary.activation.sameText'
         item.relatedName = duplicate.file_name
-        item.phase = 'review'
-        return
+        return await hold(item, signal)
       }
       if (!result.data?.version) throw new Error()
       if (result.data.version.parse_status === 'parse_failed') item.warning = 'documentLibrary.parseFailed'
@@ -192,7 +241,7 @@ export function createDocumentUploadQueue(api: UploadApi) {
   }
 
   function resolve(item: DocumentUpload, versionOf?: LibraryCandidate) {
-    if (item.phase !== 'review' || !items.value.includes(item)) return
+    if (item.pendingId || item.phase !== 'review' || !items.value.includes(item)) return
     if (versionOf && !item.candidates.includes(versionOf)) return
     item.decision = { versionOf }
     item.warning = item.relatedName = undefined
@@ -213,10 +262,16 @@ export function createDocumentUploadQueue(api: UploadApi) {
   }
 
   function skip(item: DocumentUpload) {
+    if (item.pendingId) return
     if (['waiting', 'review', 'failed'].includes(item.phase)) finish(item, 'skipped')
   }
 
+  function closeBatch() {
+    if (!busy.value && !unfinished.value) items.value = []
+  }
+
   function reset() {
+    inbox.value = []
     session.abort()
     session = new AbortController()
     items.value = []
@@ -224,5 +279,5 @@ export function createDocumentUploadQueue(api: UploadApi) {
     saved.value = 0
   }
 
-  return { items, busy, pending, failed, saved, unfinished, enqueue, resolve, retry, skip, reset }
+  return { restorePending, completePending, closeBatch, items, busy, pending, failed, saved, unfinished, enqueue, resolve, retry, skip, reset }
 }

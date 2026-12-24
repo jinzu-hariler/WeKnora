@@ -1,6 +1,11 @@
 # Keep the 9663 runtime and data volumes, but run the checkout's Go executable.
 services:
   app:
+    labels:
+      weknora.dev.build: "${WEKNORA_DEV_BUILD_ID:-manual}"
+    environment:
+      WEKNORA_ASYNQ_ENRICHMENT_CONCURRENCY: "1"
+      WEKNORA_ASYNQ_SHARED_CONCURRENCY: "1"
     command: ["/app/WeKnora-dev"]
     volumes:
       - type: bind
@@ -10,4 +15,5 @@ services:
         bind:
           create_host_path: false
       - ${HOME}/.cache/weknora-tree-dev/media-python:/opt/media-python:ro
+      - ${HOME}/.cache/weknora-tree-dev/media-reference:/opt/media-reference:ro
       - ../migrations:/app/migrations:ro

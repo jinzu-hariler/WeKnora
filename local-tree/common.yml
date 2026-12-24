@@ -35,7 +35,21 @@ services:
     tmpfs: ["/tmp:mode=1777,size=512m"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
+  word-converter:
+    image: weknora-tree/docreader:snapshot-1216
+    entrypoint: ["/app/.venv/bin/python", "-I", "/word_converter.py"]
+    command: []
+    volumes:
+      - ./word_converter.py:/word_converter.py:ro
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,size=768m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [word]
   app:
+    networks: [default, word]
     image: weknora-tree/app:main-documents
     build:
       context: ..
@@ -55,6 +69,7 @@ services:
       STORAGE_TYPE: local
       LOCAL_STORAGE_BASE_DIR: /data/files
       MAX_FILE_SIZE_MB: "100"
+      WEKNORA_WORD_CONVERTER: http://word-converter:8081/convert
       DOCREADER_ADDR: docreader:50051
       DOCREADER_TRANSPORT: grpc
       DOCREADER_BUNDLED_TOKEN_FILE: /run/docreader-auth/token
@@ -72,6 +87,7 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
       docreader: {condition: service_started}
+      word-converter: {condition: service_started}
     healthcheck:
       test: [CMD, curl, -fsS, http://localhost:8080/health]
       interval: 4s
@@ -79,6 +95,8 @@ services:
       retries: 25
 networks:
   default:
+    internal: true
+  word:
     internal: true
   browser: {}
 volumes:

@@ -299,7 +299,12 @@ func (r *knowledgeRepository) ListPagedKnowledgeByKnowledgeBaseID(
 	var knowledges []*types.Knowledge
 	var total int64
 
-	view := r.automationView(masterversion.WithLibraryRead(ctx))
+	var view *gorm.DB
+	if filter.ManageLibraryCopies && !types.IsAutomationRead(ctx) && !masterversion.IsLibraryRead(ctx) {
+		view = masterversion.ManagedLibrary(r.db.WithContext(ctx))
+	} else {
+		view = r.automationView(masterversion.WithLibraryRead(ctx))
+	}
 	if filter.MasterLibrary {
 		view = masterversion.OutsideTrash(view)
 	}
