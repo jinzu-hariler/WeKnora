@@ -589,6 +589,20 @@ export default {
     }
   },
   datasource: {
+    library: {
+      title: '知識源',
+      add: '新增知識源',
+      edit: '編輯知識源',
+      description: '外部資料先儲存到文件庫，再依分流設定關聯知識庫。疑似重複的檔案請至「需要處理」核對。',
+      newVersion: '儲存為新版本',
+      removalHint: '來源刪除檔案時保留原件，並在文件詳情提示核對。',
+      disconnect: '中斷此知識源？已匯入的文件和版本都會保留。',
+      removed: '來源已刪除，文件仍保留。請核對後決定是否移入回收站。',
+      path: '來源路徑',
+      synced: '上次同步',
+      pending: '待核驗',
+      loadError: '無法載入知識源，請重新開啟再試。',
+    },
     title: '資料源管理',
     description: '設定外部資料源，自動同步內容到知識庫',
     add: '新增資料源',

@@ -49,6 +49,13 @@ func (h *DataSourceCredentialsHandler) ownDataSource(c *gin.Context) (*types.Dat
 		c.Error(errors.NewNotFoundError("data source not found"))
 		return nil, false
 	}
+	if ds.IsLibrarySource() {
+		if ds.TenantID == tenantID && librarySourceAdmin(ctx, tenantID) {
+			return ds, true
+		}
+		c.Error(errors.NewNotFoundError("data source not found"))
+		return nil, false
+	}
 	kb, err := h.kbService.GetKnowledgeBaseByID(ctx, ds.KnowledgeBaseID)
 	if err != nil || kb == nil || kb.TenantID != tenantID {
 		c.Error(errors.NewNotFoundError("data source not found"))

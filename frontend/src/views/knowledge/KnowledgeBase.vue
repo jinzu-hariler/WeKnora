@@ -2586,7 +2586,8 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
       <!-- Wiki Browser / Graph (shown when wiki or graph tab is active) -->
       <div v-if="isWiki && (activeKbTab === 'wiki' || activeKbTab === 'graph')" class="wiki-main-area">
         <WikiBrowser v-if="kbId" :key="kbId" :knowledge-base-id="kbId" :view="activeKbTab === 'graph' ? 'graph' : 'browser'"
-          :can-edit="false" :can-review="canEdit && ['Advisor 知识库', '媒体信息点位库'].includes(kbInfo?.name)" @open-source-doc="openSourceDoc" @status-change="onWikiStatusChange"
+          :can-edit="false" :can-retry="canEdit && kbInfo?.wiki_config?.auto_generate !== false"
+          :can-review="canEdit && ['Advisor 知识库', '媒体信息点位库'].includes(kbInfo?.name)" @open-source-doc="openSourceDoc" @status-change="onWikiStatusChange"
           @view-graph="onViewWikiInGraph" />
       </div>
 

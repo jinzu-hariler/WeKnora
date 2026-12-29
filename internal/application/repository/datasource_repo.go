@@ -62,14 +62,19 @@ func (r *DataSourceRepository) FindByID(ctx context.Context, id string) (*types.
 	return &ds, nil
 }
 
-// FindByKnowledgeBase lists all data sources for a knowledge base
+// An empty KB is reserved for workspace library sources. Never return all
+// tenants' unbound rows, even when invoked outside the HTTP handler.
 func (r *DataSourceRepository) FindByKnowledgeBase(ctx context.Context, kbID string) ([]*types.DataSource, error) {
+	q := r.db.WithContext(ctx).Where("knowledge_base_id = ?", kbID)
 	if kbID == "" {
-		return nil, errors.New("knowledge base id is empty")
+		caller := types.CallerFromContext(ctx)
+		if caller.TenantID == 0 || caller.UserID == "" || !caller.Role.HasPermission(types.TenantRoleAdmin) {
+			return nil, errors.New("workspace administrator required")
+		}
+		q = q.Where("tenant_id = ? AND library_owner_id <> ''", caller.TenantID)
 	}
 	var dataSources []*types.DataSource
-	if err := r.db.WithContext(ctx).
-		Where("knowledge_base_id = ?", kbID).
+	if err := q.
 		Where("deleted_at IS NULL").
 		Order("created_at DESC").
 		Find(&dataSources).Error; err != nil {

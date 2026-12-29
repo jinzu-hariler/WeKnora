@@ -18,7 +18,7 @@ import DataSourceTypeIcon from './DataSourceTypeIcon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 
-const props = defineProps<{ kbId: string }>()
+const props = defineProps<{ kbId: string; library?: boolean }>()
 const emit = defineEmits<{ (e: 'count', value: number): void }>()
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -54,7 +54,7 @@ function schedulePolling() {
 async function loadList(silent = false) {
   if (!silent) loading.value = true
   try {
-    const res = await listDataSources(props.kbId)
+    const res = await listDataSources(props.kbId, props.library)
     dataSources.value = res?.data || res || []
     if (editingDs.value) {
       const updated = dataSources.value.find(d => d.id === editingDs.value?.id)
@@ -69,6 +69,7 @@ async function loadList(silent = false) {
       stopPolling()
     }
   } catch (e: any) {
+    if (props.library && !silent) MessagePlugin.error(t('datasource.library.loadError'))
     console.error(e)
   } finally {
     if (!silent) loading.value = false
@@ -169,6 +170,7 @@ function syncResultPills(ds: DataSource) {
   if (log.items_updated > 0) pills.push({ text: `~${log.items_updated}`, cls: 'updated' })
   if (log.items_deleted > 0) pills.push({ text: `-${log.items_deleted}`, cls: 'deleted' })
   if (log.items_failed > 0) pills.push({ text: `${log.items_failed} ${t('datasource.logMetric.failed')}`, cls: 'failed' })
+  if (log.result?.awaiting_review) pills.push({ text: `${log.result.awaiting_review} ${t('datasource.library.pending')}`, cls: 'skipped' })
   if (log.items_skipped > 0) pills.push({ text: `${log.items_skipped} ${t('datasource.logMetric.skipped')}`, cls: 'skipped' })
   return pills
 }
@@ -199,8 +201,8 @@ onBeforeUnmount(stopPolling)
 <template>
   <div class="ds-settings">
     <div class="section-header">
-      <h2>{{ t('datasource.title') }}</h2>
-      <p class="section-description">{{ t('datasource.description') }}</p>
+      <h2 v-if="!library">{{ t('datasource.title') }}</h2>
+      <p class="section-description">{{ t(library ? 'datasource.library.description' : 'datasource.description') }}</p>
     </div>
 
     <t-loading :loading="loading" size="small" class="ds-list-loading">
@@ -271,7 +273,7 @@ onBeforeUnmount(stopPolling)
                         class="ds-dropdown-delete-item"
                       >
                         <t-popconfirm
-                          :content="t('datasource.deleteConfirm')"
+                          :content="t(library ? 'datasource.library.disconnect' : 'datasource.deleteConfirm')"
                           :confirm-btn="{ content: t('datasource.delete'), theme: 'danger' }"
                           :cancel-btn="{ content: t('common.cancel') }"
                           placement="left"
@@ -334,7 +336,7 @@ onBeforeUnmount(stopPolling)
           <span class="ds-card--add__icon" aria-hidden="true">
             <t-icon name="add" />
           </span>
-          <span class="ds-card--add__label">{{ t('datasource.add') }}</span>
+          <span class="ds-card--add__label">{{ t(library ? 'datasource.library.add' : 'datasource.add') }}</span>
         </button>
       </div>
     </t-loading>
@@ -342,6 +344,7 @@ onBeforeUnmount(stopPolling)
     <DataSourceEditorDialog
       v-model:visible="editorVisible"
       :kb-id="kbId"
+      :library="library"
       :data-source="editingDs"
       @refresh="loadList(true)"
       @saved="onEditorSaved"

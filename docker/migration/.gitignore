@@ -1,0 +1,11 @@
+private/
+backups/
+runtime/
+.runtime-staging/
+runtime.tar.gz
+images.tar.gz
+manifest.json
+SHA256SUMS
+.prepared
+.restore-in-progress
+*.partial

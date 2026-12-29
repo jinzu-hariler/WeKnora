@@ -148,7 +148,7 @@ function duration(log: SyncLog) {
 }
 
 function hasPills(log: SyncLog) {
-  return log.items_created > 0 || log.items_updated > 0 || log.items_deleted > 0 || log.items_skipped > 0 || log.items_failed > 0
+  return !!log.result?.awaiting_review || log.items_created > 0 || log.items_updated > 0 || log.items_deleted > 0 || log.items_skipped > 0 || log.items_failed > 0
 }
 
 // Cap the per-item failure list so a sync that failed thousands of documents
@@ -294,6 +294,7 @@ const groupedLogs = computed(() => {
                 <span v-if="log.items_created > 0" class="pill created">+{{ log.items_created }}</span>
                 <span v-if="log.items_updated > 0" class="pill updated">~{{ log.items_updated }}</span>
                 <span v-if="log.items_deleted > 0" class="pill deleted">-{{ log.items_deleted }}</span>
+                <span v-if="log.result?.awaiting_review" class="pill skipped">{{ log.result.awaiting_review }} {{ t('datasource.library.pending') }}</span>
                 <span v-if="log.items_skipped > 0" class="pill skipped">{{ log.items_skipped }} {{ t('datasource.logMetric.skipped') }}</span>
                 <span v-if="log.items_failed > 0" class="pill failed">{{ log.items_failed }} {{ t('datasource.logMetric.failed') }}</span>
               </div>

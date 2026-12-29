@@ -7,6 +7,7 @@ services:
     entrypoint: ["/opt/node/bin/node", "node_modules/vite/bin/vite.js"]
     command: ["--host", "0.0.0.0", "--port", "9663", "--strictPort"]
     environment:
+      __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: weknora.luckwish.tech
       VITE_DEV_PROXY_TARGET: http://app:8080
       CHOKIDAR_USEPOLLING: "true"
       CHOKIDAR_INTERVAL: "3500"

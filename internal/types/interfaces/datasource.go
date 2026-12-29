@@ -7,6 +7,12 @@ import (
 	"github.com/hibiken/asynq"
 )
 
+// LibrarySourceSink uses the same version and review rules as manual library uploads.
+type LibrarySourceSink interface {
+	LibrarySyncContext(context.Context, *types.DataSource) (context.Context, error)
+	SyncLibraryItem(context.Context, *types.DataSource, *types.FetchedItem) (string, error)
+}
+
 // DataSourceService defines the interface for data source management operations
 type DataSourceService interface {
 	// CreateDataSource creates a new data source configuration

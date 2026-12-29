@@ -3,7 +3,7 @@
     <WikiGraphView ref="graphView" :key="knowledgeBaseId" :active="view === 'graph'"
       :knowledge-base-id="knowledgeBaseId" :render-markdown="renderMarkdown" @preview-image="openImagePreview">
       <template #recovery>
-        <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
+        <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-retry="canRetry"
           @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats" />
       </template>
       <template #issues>
@@ -19,7 +19,7 @@
       :can-edit="canEdit" :stats="stats" :selected-page-id="selectedPage?.id"
       :index-available="indexAvailable" :index-active="activeSystemView === 'index'"
       @select="selectPage" @open-index="openIndexView" @create-page="openCreatePageDialog">
-      <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-edit="canEdit"
+      <WikiDocumentRecovery ref="recoveryPanel" :knowledge-base-id="knowledgeBaseId" :can-retry="canRetry"
         @open-source-doc="id => emit('open-source-doc', id)" @open-page="navigateToSlug" @retried="loadStats" />
 
       <div v-if="stats && (stats.pending_tasks > 0 || stats.is_active)" class="wiki-queue-status">
@@ -466,11 +466,9 @@ const { t } = useI18n()
 const props = defineProps<{
   knowledgeBaseId: string
   view?: 'browser' | 'graph'
-  // canEdit 由父组件 KnowledgeBase.vue 透传（与 canEdit computed 同源）。
-  // 控制 AutoFix / FixIssue / IgnoreIssue 三个写操作按钮的可见性，
-  // 对应后端 g.OwnedWikiKBOrAdmin() 守卫（KB creator OR Admin+ OR
-  // org-share editor）。父组件没传时按 false 兜底，避免漏 gate。
+  // Retrying an ingest must not grant direct page editing or deletion.
   canEdit?: boolean
+  canRetry?: boolean
   canReview?: boolean
 }>()
 

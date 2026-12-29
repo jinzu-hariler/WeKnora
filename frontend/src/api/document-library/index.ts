@@ -11,6 +11,7 @@ export interface RoutingSettings {
   media_id: string
 }
 export interface LibraryDocument {
+  source?: { name: string; type: string; path: string; url?: string; synced_at: string; removed?: boolean; version: number }
   link_ids?: string[]
   routing?: {
     queued?: boolean

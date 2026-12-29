@@ -589,6 +589,20 @@ export default {
     }
   },
   datasource: {
+    library: {
+      title: '知识源',
+      add: '添加知识源',
+      edit: '编辑知识源',
+      description: '外部资料先保存到文档库，再按分流设置关联知识库。疑似重复的文件请到「需要处理」核对。',
+      newVersion: '保存为新版本',
+      removalHint: '源端删除文件时保留文档库原件，并在文档详情提示核对。',
+      disconnect: '断开这个知识源？已导入的文档和版本都会保留。',
+      removed: '来源已删除，文档仍保留。请核对后决定是否移入回收站。',
+      path: '来源路径',
+      synced: '上次同步',
+      pending: '待核验',
+      loadError: '知识源加载失败，请重新打开后再试。',
+    },
     title: '数据源管理',
     description: '配置外部数据源，自动同步内容到知识库',
     add: '添加数据源',

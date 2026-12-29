@@ -5,11 +5,39 @@ backup="${WEKNORA_BACKUP:-../../10.6-20261216-071302}"
 action=${1:-up}
 compose=(docker compose --env-file /dev/null -p weknora-tree -f common.yml -f 9663.yml)
 [[ ! -s .private/models.yml ]] || compose+=(-f .private/models.yml)
+remote_data=false
+if [[ $action == dev-local ]]; then
+    action=dev
+elif [[ -e .private/remote-docker ]]; then
+    case "$action" in
+        up|dev|dev-app|dev-frontend|config|check-remote)
+            [[ $action != up ]] || action=dev
+            remote_data=true
+            WK_DATA_CONTEXT=$(tr -d '\r' < .private/remote-docker)
+            [[ $WK_DATA_CONTEXT =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid Docker context" >&2; exit 2; }
+            export WK_DATA_CONTEXT
+            [[ $(docker context show) == default && -z ${DOCKER_HOST:-} ]] || {
+                echo "Keep the local Docker context active for the Go and Vue containers." >&2; exit 1; }
+            WK_BRIDGE=$(docker network inspect weknora-tree_default --format '{{(index .IPAM.Config 0).Gateway}}')
+            export WK_BRIDGE
+            echo "Vue (9663) -> local Go (8080) -> $WK_DATA_CONTEXT (shared live data)"
+            if [[ $action == check-remote ]]; then exec python3 remote_data.py check; fi
+            if [[ $action == config ]]; then
+                "${compose[@]}" -f dev.yml -f remote-data.yml config --quiet
+                echo "Remote: postgres, redis, docreader, word-converter, /data/files"
+                current=$(docker inspect weknora-tree-app-1 --format '{{index .Config.Labels "weknora.dev.data"}}' 2>/dev/null || true)
+                echo "Existing Go container data profile: ${current:-local or not created}"
+                exit
+            fi
+            ;;
+        down) "${compose[@]}" stop; exit ;;
+    esac
+fi
 case "$action" in
     down) "${compose[@]}" down --remove-orphans; exit ;;
     ps) "${compose[@]}" ps; exit ;;
     up|prepare|config|build|dev|dev-app|dev-frontend) ;;
-    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build|dev|dev-app|dev-frontend]' >&2; exit 2 ;;
+    *) echo 'Usage: bash local-tree/run.sh [up|down|ps|config|prepare|build|dev|dev-app|dev-frontend|dev-local|check-remote]' >&2; exit 2 ;;
 esac
 umask 077
 mkdir -p .private
@@ -38,6 +66,7 @@ if [[ $action == dev || $action == dev-app || $action == dev-frontend ]]; then
     if ((i==30)); then echo "Docker did not become ready in WSL." >&2; exit 1; fi
 fi
 if [[ $action == dev || $action == dev-app ]]; then
+    if [[ $remote_data == true ]]; then python3 remote_data.py connect; fi
     binary="$HOME/.cache/weknora-tree-dev/WeKnora"
     before=$(/usr/local/go/bin/go tool buildid "$binary" 2>/dev/null || true)
     bash dev-build.sh
@@ -50,6 +79,7 @@ if [[ $action == dev || $action == dev-app ]]; then
         echo "Backend build updated."
     fi
     compose+=(-f dev.yml)
+    if [[ $remote_data == true ]]; then compose+=(-f remote-data.yml); fi
     echo "Starting dependencies and checking backend health..."
     recreate=()
     if [[ $action == dev-app ]]; then recreate=(--force-recreate); fi
@@ -60,6 +90,13 @@ if [[ $action == dev || $action == dev-app ]]; then
     if [[ $action == dev-app ]]; then exit; fi
 fi
 if [[ $action == dev || $action == dev-frontend ]]; then
+    if [[ $remote_data == true && $action == dev-frontend ]]; then
+        if [[ $(docker inspect weknora-tree-app-1 --format '{{index .Config.Labels "weknora.dev.data"}}' 2>/dev/null) != "$WK_DATA_CONTEXT" ]]; then
+            echo "Local Go is not yet configured for remote data. Run .\weknora.cmd dev first." >&2
+            exit 1
+        fi
+        python3 remote_data.py check
+    fi
     if ! "${compose[@]}" exec -T app curl -fsS --max-time 10 http://localhost:8080/health -o /dev/null; then
         echo "Backend not ready. Run .\weknora.cmd dev to start the full development environment." >&2
         exit 1

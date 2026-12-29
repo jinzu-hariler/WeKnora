@@ -24,6 +24,7 @@ import { getDatasourceIconUrl } from './datasourceIcons'
 
 const props = defineProps<{
   kbId: string
+  library?: boolean
   dataSource: DataSource | null
 }>()
 
@@ -1239,7 +1240,7 @@ async function testConnection() {
 // validates against the remote service — can only be answered by making the
 // call, so it is deliberately not pre-empted here.
 function canCreateTempDataSource(): boolean {
-  return (props.kbId || '').trim() !== '' && String(form.value.type || '').trim() !== ''
+  return (props.library || (props.kbId || '').trim() !== '') && String(form.value.type || '').trim() !== ''
 }
 
 // ensureTempDataSource returns the data source the picker lists through,
@@ -1298,7 +1299,7 @@ async function ensureTempDataSource(persist = false): Promise<string> {
         ...(wecom && { config: { credentials: { ...form.value.config.credentials }, resource_ids: [], settings: {} } }),
         knowledge_base_id: props.kbId,
         status: 'paused',
-      } as any)
+      } as any, props.library)
       const created = res?.data || res
       const createdId = typeof created?.id === 'string' ? created.id.trim() : ''
       if (drawerSession !== ownSession) {
@@ -1720,7 +1721,7 @@ async function handleSubmit() {
         config: buildConfigPayload(),
         knowledge_base_id: props.kbId,
         status: 'active',
-      } as any)
+      } as any, props.library)
       const created = res?.data || res
       dataSourceId = created.id
     }
@@ -1909,7 +1910,7 @@ const drawerConfirmText = computed(() => {
 <template>
   <SettingDrawer
     :visible="visible"
-    :title="drawerTitle"
+    :title="library ? t(isEdit ? 'datasource.library.edit' : 'datasource.library.add') : drawerTitle"
     :description="drawerDescription"
     :class="[form.type ? `datasource-editor-drawer datasource-editor-drawer--${form.type}` : 'datasource-editor-drawer', { 'ds-fixed-step': step === 2 && !isGitLabConnector(form.type) }]"
     :hide-footer="step === 0"
@@ -2648,7 +2649,7 @@ const drawerConfirmText = computed(() => {
               :aria-checked="form.conflict_strategy === 'overwrite'"
               @click="form.conflict_strategy = 'overwrite'"
             >
-              {{ t('datasource.conflict.overwrite') }}
+              {{ t(library ? 'datasource.library.newVersion' : 'datasource.conflict.overwrite') }}
             </button>
             <button
               type="button"
@@ -2701,7 +2702,8 @@ const drawerConfirmText = computed(() => {
           <p class="form-desc">{{ t('datasource.parseModeHint') }}</p>
         </div>
 
-        <p v-if="form.type === 'wecom_drive'" class="form-desc">{{ t('datasource.wecomDrive.syncHint') }}</p>
+        <p v-if="library" class="form-desc">{{ t('datasource.library.removalHint') }}</p>
+        <p v-else-if="form.type === 'wecom_drive'" class="form-desc">{{ t('datasource.wecomDrive.syncHint') }}</p>
         <div v-else class="form-item form-item--flat">
           <t-checkbox v-model="form.sync_deletions">{{ t('datasource.syncDeletions') }}</t-checkbox>
         </div>

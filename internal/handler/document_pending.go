@@ -19,6 +19,8 @@ import (
 // Pending originals have no document ID, searchable text, route or KB link.
 // Only an explicit decision moves the object into the version transaction.
 type pendingUpload struct {
+	SourceKey  string             `json:"-" gorm:"size:64;not null;default:''"`
+	SourceInfo string             `json:"-" gorm:"type:text;not null;default:''"`
 	Comparison *pendingComparison `gorm:"serializer:json;type:text" json:"comparison,omitempty"`
 	Preview    string             `json:"-"`
 	ID         string             `gorm:"primaryKey" json:"id"`
@@ -94,25 +96,33 @@ func (h *DocumentLibraryHandler) StageLibraryUpload(c *gin.Context) {
 		revisionError(c, 400, "目录无效")
 		return
 	}
+	row, status, err := h.stageLibraryBody(c, name, body, libraryWrite{folder: folder})
+	if err != nil {
+		revisionError(c, status, err.Error())
+		return
+	}
+	c.JSON(200, gin.H{"success": true, "data": row})
+}
+
+func (h *DocumentLibraryHandler) stageLibraryBody(c *gin.Context, name string, body []byte, in libraryWrite) (*pendingUpload, int, error) {
 	tenant := documentLibraryTenant(c)
 	ctx := c.Request.Context()
 	hash := libraryHash(body)
 	storage, err := documentLibraryFileService(c, tenant, "", h.fileService, h.tenantService, h.storageResolver)
 	if err != nil {
-		revisionError(c, 502, "无法连接文档存储")
-		return
+		return nil, 502, errors.New("无法连接文档存储")
 	}
 	row := pendingUpload{ID: uuid.NewString(), TenantID: tenant, CreatedBy: types.CallerFromContext(ctx).UserID,
-		FileName: name, FolderPath: folder, FileHash: hash, FileSize: int64(len(body))}
+		SourceKey: in.sourceKey, SourceInfo: in.sourceInfo,
+		FileName: name, FolderPath: in.folder, FileHash: hash, FileSize: int64(len(body))}
 	// Register the object outside the transaction (the storage catalog also uses the DB).
 	path, err := storage.SaveBytes(ctx, body, tenant, "doclib-pending-"+row.ID+".bin", false)
 	if err != nil {
-		revisionError(c, 502, "待核验原件保存失败，请重试")
-		return
+		return nil, 502, errors.New("待核验原件保存失败，请重试")
 	}
 	row.ObjectPath = path
 	// Store only server-computed scores. A lookup failure must never lose the original.
-	row.Comparison, row.Preview, _ = h.compareLibraryBody(c, name, body)
+	row.Comparison, row.Preview, _ = h.compareLibraryBody(c, name, body, &in)
 	err = h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", fmt.Sprint(tenant, ":file:", hash)).Error; err != nil {
@@ -134,10 +144,13 @@ func (h *DocumentLibraryHandler) StageLibraryUpload(c *gin.Context) {
 		if result.RowsAffected == 0 {
 			return tx.Create(&row).Error
 		}
+		if existing.Skipped {
+			existing.SourceKey, existing.SourceInfo = row.SourceKey, row.SourceInfo
+		}
 		if existing.Skipped || existing.Comparison == nil {
 			existing.Comparison, existing.Preview, existing.Skipped = row.Comparison, row.Preview, false
 			row = existing
-			return tx.Model(&row).Select("Comparison", "Preview", "Skipped").Updates(&row).Error
+			return tx.Model(&row).Select("Comparison", "Preview", "Skipped", "SourceKey", "SourceInfo").Updates(&row).Error
 		}
 		row = existing
 		return nil
@@ -146,14 +159,12 @@ func (h *DocumentLibraryHandler) StageLibraryUpload(c *gin.Context) {
 		_ = storage.DeleteFile(ctx, path)
 	}
 	if errors.Is(err, errReviewRequired) {
-		revisionError(c, 409, "文件已入库，请刷新后重试")
-		return
+		return nil, 409, errors.New("文件已入库，请刷新后重试")
 	}
 	if err != nil {
-		revisionError(c, 500, "待核验记录保存失败，请重试")
-		return
+		return nil, 500, errors.New("待核验记录保存失败，请重试")
 	}
-	c.JSON(200, gin.H{"success": true, "data": row})
+	return &row, 200, nil
 }
 
 func (h *DocumentLibraryHandler) pendingRow(c *gin.Context) *pendingUpload {
@@ -207,7 +218,7 @@ func (h *DocumentLibraryHandler) refreshPendingComparison(c *gin.Context, row *p
 	if err != nil || int64(len(body)) != row.FileSize || libraryHash(body) != row.FileHash {
 		return errors.New("invalid pending original")
 	}
-	row.Comparison, row.Preview, err = h.compareLibraryBody(c, row.FileName, body)
+	row.Comparison, row.Preview, err = h.compareLibraryBody(c, row.FileName, body, &libraryWrite{})
 	if err != nil {
 		return err
 	}

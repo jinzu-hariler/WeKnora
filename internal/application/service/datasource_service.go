@@ -27,6 +27,7 @@ import (
 
 // DataSourceService implements the DataSourceService interface
 type DataSourceService struct {
+	library           interfaces.LibrarySourceSink
 	dsRepo            interfaces.DataSourceRepository
 	syncLogRepo       interfaces.SyncLogRepository
 	knowledgeService  interfaces.KnowledgeService
@@ -51,8 +52,10 @@ func NewDataSourceService(
 	tenantRepo interfaces.TenantRepository,
 	tagService interfaces.KnowledgeTagService,
 	audit interfaces.AuditLogService,
+	library interfaces.LibrarySourceSink,
 ) interfaces.DataSourceService {
 	return &DataSourceService{
+		library:           library,
 		dsRepo:            dsRepo,
 		syncLogRepo:       syncLogRepo,
 		knowledgeService:  knowledgeService,
@@ -75,17 +78,21 @@ func (s *DataSourceService) CreateDataSource(ctx context.Context, ds *types.Data
 		return nil, err
 	}
 
-	// Validate knowledge base exists
-	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, ds.KnowledgeBaseID)
-	if err != nil || kb == nil {
-		return nil, datasource.ErrKnowledgeBaseNotFound
-	}
-	if kb.TenantID != ds.TenantID {
-		return nil, datasource.ErrKnowledgeBaseNotFound
+	if ds.IsLibrarySource() {
+		caller := types.CallerFromContext(ctx)
+		if caller.TenantID != ds.TenantID || caller.UserID != ds.LibraryOwnerID || !caller.Role.HasPermission(types.TenantRoleAdmin) {
+			return nil, datasource.ErrDataSourceInvalid
+		}
+		ds.SyncDeletions = false
+	} else {
+		kb, err := s.kbService.GetKnowledgeBaseByID(ctx, ds.KnowledgeBaseID)
+		if err != nil || kb == nil || kb.TenantID != ds.TenantID {
+			return nil, datasource.ErrKnowledgeBaseNotFound
+		}
 	}
 
 	// Validate connector type
-	_, err = s.connectorRegistry.Get(ds.Type)
+	_, err := s.connectorRegistry.Get(ds.Type)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +189,13 @@ func (s *DataSourceService) updateDataSource(
 	}
 	if ds.KnowledgeBaseID != existing.KnowledgeBaseID {
 		return nil, fmt.Errorf("changing knowledge base is not allowed")
+	}
+	ds.LibraryOwnerID = existing.LibraryOwnerID
+	if existing.IsLibrarySource() {
+		ds.SyncDeletions = false
+		if ds.Type != "" && ds.Type != existing.Type {
+			return nil, datasource.ErrDataSourceInvalid
+		}
 	}
 
 	if ds.TenantID == 0 {
@@ -762,19 +776,29 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		return nil
 	}
 
-	kb, kbErr := s.kbService.GetKnowledgeBaseByID(ctx, ds.KnowledgeBaseID)
-	if kbErr != nil {
-		if !errors.Is(kbErr, apprepo.ErrKnowledgeBaseNotFound) {
-			return fmt.Errorf("read knowledge base for sync: %w", kbErr)
+	if ds.IsLibrarySource() {
+		if syncLog.DataSourceID != ds.ID || syncLog.TenantID != ds.TenantID || payload.TenantID != ds.TenantID {
+			return fmt.Errorf("library source scope mismatch: %w", asynq.SkipRetry)
 		}
-		logger.Warnf(ctx, "knowledge base not found, cancelling sync: kb=%s ds=%s",
-			ds.KnowledgeBaseID, payload.DataSourceID)
-		return s.cancelSyncLog(ctx, syncLog, "knowledge base has been deleted")
-	}
-
-	ctx, err = access.WithKBTaskWrite(ctx, kb, ds.TenantID)
-	if err != nil {
-		return fmt.Errorf("%w: data source KB does not belong to its tenant", asynq.SkipRetry)
+		authorized, authErr := s.library.LibrarySyncContext(ctx, ds)
+		if authErr != nil {
+			return s.cancelSyncLog(ctx, syncLog, authErr.Error())
+		}
+		ctx = authorized
+	} else {
+		kb, kbErr := s.kbService.GetKnowledgeBaseByID(ctx, ds.KnowledgeBaseID)
+		if kbErr != nil {
+			if !errors.Is(kbErr, apprepo.ErrKnowledgeBaseNotFound) {
+				return fmt.Errorf("read knowledge base for sync: %w", kbErr)
+			}
+			logger.Warnf(ctx, "knowledge base not found, cancelling sync: kb=%s ds=%s",
+				ds.KnowledgeBaseID, payload.DataSourceID)
+			return s.cancelSyncLog(ctx, syncLog, "knowledge base has been deleted")
+		}
+		ctx, err = access.WithKBTaskWrite(ctx, kb, ds.TenantID)
+		if err != nil {
+			return fmt.Errorf("%w: data source KB does not belong to its tenant", asynq.SkipRetry)
+		}
 	}
 	if syncLog.Status == types.SyncLogStatusRunning {
 		if syncLog.DataSourceID != ds.ID || syncLog.TenantID != ds.TenantID {
@@ -975,6 +999,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 // synced item so results are identifiable in the KB. A tag failure is
 // non-fatal: the sync proceeds untagged.
 func (s *DataSourceService) resolveAutoTagIDs(ctx context.Context, ds *types.DataSource) []string {
+	if ds.IsLibrarySource() {
+		return nil
+	}
 	autoTagIDs := []string{}
 	if autoTag, tagErr := s.tagService.FindOrCreateTagByName(ctx, ds.KnowledgeBaseID, ds.Name); tagErr != nil {
 		logger.Warnf(ctx, "failed to find/create auto-tag %q: %v (proceeding without tag)", ds.Name, tagErr)
@@ -1144,6 +1171,29 @@ func (s *DataSourceService) applyFetchedItem(
 	ctx context.Context, ds *types.DataSource, item *types.FetchedItem,
 	tagIDs []string, result *types.SyncResult,
 ) (nonBlockingFailure bool, ingestErr error) {
+	// A source removal is a review signal in the library, never a KB deletion.
+	if ds.IsLibrarySource() && (item.IsDeleted || len(item.Content) > 0 || item.URL != "") {
+		outcome, err := s.library.SyncLibraryItem(ctx, ds, item)
+		if err != nil {
+			result.Failed++
+			recordSyncError(result, types.SyncItemError{Title: syncErrorItemLabel(item), Message: err.Error()})
+			return false, &dataSourceIngestError{cause: err}
+		}
+		switch outcome {
+		case "created":
+			result.Created++
+		case "updated":
+			result.Updated++
+		case "review":
+			result.AwaitingReview++
+		default:
+			result.Skipped++
+		}
+		if item.IsDeleted {
+			recordSyncDeletedItem(result, ds, nil, item)
+		}
+		return false, nil
+	}
 	if item.IsDeleted {
 		selectedDeleted := item.Metadata[types.MetaKeySelectedResourceDeleted] == "true"
 		if !ds.SyncDeletions {
@@ -1504,6 +1554,9 @@ func (h *streamSyncHandler) Checkpoint(ctx context.Context, cursor *types.SyncCu
 	h.syncLog.ItemsDeleted = h.result.Deleted
 	h.syncLog.ItemsSkipped = h.result.Skipped
 	h.syncLog.ItemsFailed = h.result.Failed
+	if h.ds.IsLibrarySource() {
+		h.syncLog.Result, _ = json.Marshal(h.result)
+	}
 	if err := h.svc.syncLogRepo.UpdateResult(ctx, h.syncLog); err != nil {
 		logger.Warnf(ctx, "failed to persist sync log progress at checkpoint: %v", err)
 	}
@@ -1586,7 +1639,13 @@ func (s *DataSourceService) processSyncStreaming(
 		// while letting this attempt re-evaluate failures.
 		result.Created, result.Updated = syncLog.ItemsCreated, syncLog.ItemsUpdated
 		result.Skipped = syncLog.ItemsSkipped
-		result.Total = result.Created + result.Updated + result.Skipped
+		if ds.IsLibrarySource() {
+			var previous types.SyncResult
+			if json.Unmarshal(syncLog.Result, &previous) == nil {
+				result.AwaitingReview = previous.AwaitingReview
+			}
+		}
+		result.Total = result.Created + result.Updated + result.Skipped + result.AwaitingReview
 	}
 	handler := &streamSyncHandler{
 		svc:                 s,

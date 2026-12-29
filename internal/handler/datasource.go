@@ -68,8 +68,14 @@ func (h *DataSourceHandler) getOwnedDataSource(
 	id string,
 ) (*types.DataSource, int, string) {
 	ds, err := h.service.GetDataSource(ctx, id)
-	if err != nil {
+	if err != nil || ds == nil {
 		return nil, http.StatusNotFound, "data source not found"
+	}
+	if ds.IsLibrarySource() {
+		if ds.TenantID != tenantID || !librarySourceAdmin(ctx, tenantID) {
+			return nil, http.StatusNotFound, "data source not found"
+		}
+		return ds, http.StatusOK, ""
 	}
 
 	if _, status, msg := h.getOwnedKnowledgeBase(ctx, tenantID, ds.KnowledgeBaseID); status != http.StatusOK {
@@ -80,6 +86,32 @@ func (h *DataSourceHandler) getOwnedDataSource(
 }
 
 const dataSourceRateLimitMessage = "Data source rate limited. Please retry later."
+
+func librarySourceAdmin(ctx context.Context, tenant uint64) bool {
+	caller := types.CallerFromContext(ctx)
+	_, machine := types.TenantAPIKeyScopeFromContext(ctx)
+	return tenant != 0 && caller.TenantID == tenant && caller.UserID != "" &&
+		caller.Role.HasPermission(types.TenantRoleAdmin) && !machine && !types.IsAutomationRead(ctx)
+}
+
+func (h *DataSourceHandler) checkDestination(c *gin.Context, tenantID uint64, kbID string) bool {
+	if c.Query("target") == "document_library" {
+		if kbID != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "choose either a library or a knowledge base"})
+			return false
+		}
+		if !librarySourceAdmin(c.Request.Context(), tenantID) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "workspace administrator required"})
+			return false
+		}
+		return true
+	}
+	if _, status, msg := h.getOwnedKnowledgeBase(c.Request.Context(), tenantID, kbID); status != http.StatusOK {
+		c.JSON(status, gin.H{"error": msg})
+		return false
+	}
+	return true
+}
 
 func dataSourceRequestError(c *gin.Context, err error, message string) {
 	if errors.Is(err, datasource.ErrRateLimited) {
@@ -116,9 +148,11 @@ func (h *DataSourceHandler) CreateDataSource(c *gin.Context) {
 		return
 	}
 
-	if _, status, msg := h.getOwnedKnowledgeBase(ctx, tenantID, req.KnowledgeBaseID); status != http.StatusOK {
-		c.JSON(status, gin.H{"error": msg})
+	if !h.checkDestination(c, tenantID, req.KnowledgeBaseID) {
 		return
+	}
+	if c.Query("target") == "document_library" {
+		req.LibraryOwnerID = types.CallerFromContext(ctx).UserID
 	}
 
 	// Enforce tenant isolation
@@ -185,8 +219,7 @@ func (h *DataSourceHandler) ListDataSources(c *gin.Context) {
 	}
 
 	kbID := c.Query("kb_id")
-	if _, status, msg := h.getOwnedKnowledgeBase(ctx, tenantID, kbID); status != http.StatusOK {
-		c.JSON(status, gin.H{"error": msg})
+	if !h.checkDestination(c, tenantID, kbID) {
 		return
 	}
 	dataSources, err := h.service.ListDataSources(ctx, kbID)

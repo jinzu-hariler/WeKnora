@@ -325,6 +325,20 @@ export default {
     }
   },
   datasource: {
+    library: {
+      title: 'Library sources',
+      add: 'Add library source',
+      edit: 'Edit library source',
+      description: 'Files are saved to the document library, then routed to knowledge bases. Check possible duplicates in Needs attention.',
+      newVersion: 'Save as a new version',
+      removalHint: 'When a source reports a deletion, the library keeps the original and flags it for review.',
+      disconnect: 'Disconnect this source? Imported documents and versions will be kept.',
+      removed: 'Removed at the source. Review the document before moving it to the trash.',
+      path: 'Source path',
+      synced: 'Last sync',
+      pending: 'to review',
+      loadError: 'Could not load library sources. Reopen this panel to try again.',
+    },
     title: 'Data Sources',
     description: 'Configure external data sources to sync content into this knowledge base',
     add: 'Add Data Source',

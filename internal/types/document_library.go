@@ -5,6 +5,8 @@ import "time"
 // DocumentLibraryDocument is the stable identity shared by a document's
 // immutable uploaded versions.
 type DocumentLibraryDocument struct {
+	SourceKey        string     `json:"-" gorm:"size:64;not null;default:''"`
+	SourceInfo       string     `json:"-" gorm:"type:text;not null;default:''"`
 	BusinessMetadata string     `json:"-" gorm:"type:text;not null;default:'{}'"`
 	Routing          string     `json:"-" gorm:"not null;default:''"`
 	FolderPath       string     `json:"folder_path"`

@@ -1,0 +1,578 @@
+{
+  "name": "weknora-portable",
+  "networks": {
+    "browser": {
+      "ipam": {}
+    },
+    "default": {
+      "ipam": {},
+      "internal": true
+    },
+    "outbound": {
+      "ipam": {}
+    },
+    "word": {
+      "ipam": {},
+      "internal": true
+    }
+  },
+  "services": {
+    "api21-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [],
+      "entrypoint": [
+        "/app/.venv/bin/python",
+        "-I",
+        "/relay.py"
+      ],
+      "environment": {
+        "MODEL_TLS": "21api.site"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "default": {},
+        "outbound": {}
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/scripts/model_relay.py",
+          "target": "/relay.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-I",
+          "/relay.py",
+          "--check"
+        ],
+        "timeout": "5s",
+        "interval": "15s",
+        "retries": 3,
+        "start_period": "10s",
+        "start_interval": "2s"
+      },
+      "restart": "unless-stopped"
+    },
+    "app": {
+      "links": [
+        "model-relay:wawapii.com",
+        "vector-relay:api.siliconflow.cn",
+        "tavily-relay:api.tavily.com",
+        "api21-relay:21api.site"
+      ],
+      "command": [
+        "/app/WeKnora-dev"
+      ],
+      "entrypoint": null,
+      "image": "weknora-tree/app:main-documents",
+      "networks": {
+        "default": null,
+        "word": null
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/files",
+          "target": "/data/files",
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/auth",
+          "target": "/run/docreader-auth",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/config/config.yaml",
+          "target": "/app/config/config.yaml",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/backend/WeKnora",
+          "target": "/app/WeKnora-dev",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/media-python",
+          "target": "/opt/media-python",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/media-reference",
+          "target": "/opt/media-reference",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/migrations",
+          "target": "/app/migrations",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "depends_on": {
+        "api21-relay": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "docreader": {
+          "condition": "service_started",
+          "required": true
+        },
+        "model-relay": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "tavily-relay": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "vector-relay": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "word-converter": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "curl",
+          "-fsS",
+          "http://localhost:8080/health"
+        ],
+        "timeout": "5s",
+        "interval": "4s",
+        "retries": 25
+      },
+      "env_file": [
+        {
+          "path": "./private/app.env",
+          "format": "raw"
+        }
+      ],
+      "restart": "unless-stopped"
+    },
+    "docreader": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "DOCREADER_GRPC_MAX_FILE_SIZE_MB": "100",
+        "DOCREADER_GRPC_MAX_WORKERS": "2",
+        "DOCREADER_GRPC_PORT": "50051",
+        "DOCREADER_ODL_HYBRID": "off",
+        "DOCREADER_TOKEN_FILE": "/run/docreader-auth/token"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "default": null
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:mode=1777,size=512m"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/auth",
+          "target": "/run/docreader-auth",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "restart": "unless-stopped"
+    },
+    "model-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [],
+      "entrypoint": [
+        "/app/.venv/bin/python",
+        "-I",
+        "/relay.py"
+      ],
+      "environment": {
+        "MODEL_HTTP": "192.168.11.1:8686",
+        "MODEL_TLS": "wawapii.com"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "default": {},
+        "outbound": {}
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/scripts/model_relay.py",
+          "target": "/relay.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-I",
+          "/relay.py",
+          "--check"
+        ],
+        "timeout": "5s",
+        "interval": "15s",
+        "retries": 3,
+        "start_period": "10s",
+        "start_interval": "2s"
+      },
+      "restart": "unless-stopped"
+    },
+    "postgres": {
+      "command": [
+        "postgres",
+        "-c",
+        "shared_buffers=128MB",
+        "-c",
+        "work_mem=4MB",
+        "-c",
+        "maintenance_work_mem=96MB",
+        "-c",
+        "max_parallel_workers=2",
+        "-c",
+        "max_parallel_maintenance_workers=0",
+        "-c",
+        "cron.launch_active_jobs=off"
+      ],
+      "entrypoint": null,
+      "image": "weknora-tree/pg:snapshot-1216",
+      "networks": {
+        "default": null
+      },
+      "shm_size": "536870912",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/postgres",
+          "target": "/var/lib/postgresql/data",
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -U weknora -d weknora"
+        ],
+        "timeout": "5s",
+        "interval": "3s",
+        "retries": 40
+      },
+      "env_file": [
+        {
+          "path": "./private/postgres.env",
+          "format": "raw"
+        }
+      ],
+      "restart": "unless-stopped"
+    },
+    "redis": {
+      "command": [
+        "redis-server",
+        "--appendonly",
+        "yes"
+      ],
+      "entrypoint": null,
+      "image": "weknora-tree/redis:snapshot-1216",
+      "networks": {
+        "default": null
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/redis",
+          "target": "/data",
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "redis-cli",
+          "ping"
+        ],
+        "timeout": "3s",
+        "interval": "3s",
+        "retries": 20
+      },
+      "restart": "unless-stopped"
+    },
+    "tavily-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [],
+      "entrypoint": [
+        "/app/.venv/bin/python",
+        "-I",
+        "/relay.py"
+      ],
+      "environment": {
+        "MODEL_TLS": "api.tavily.com"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "default": {},
+        "outbound": {}
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/scripts/model_relay.py",
+          "target": "/relay.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-I",
+          "/relay.py",
+          "--check"
+        ],
+        "timeout": "5s",
+        "interval": "15s",
+        "retries": 3,
+        "start_period": "10s",
+        "start_interval": "2s"
+      },
+      "restart": "unless-stopped"
+    },
+    "ui9663": {
+      "cpus": 1.5,
+      "command": [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "9663",
+        "--strictPort"
+      ],
+      "entrypoint": [
+        "/opt/node/bin/node",
+        "node_modules/vite/bin/vite.js"
+      ],
+      "environment": {
+        "CHOKIDAR_INTERVAL": "3500",
+        "CHOKIDAR_USEPOLLING": "true",
+        "VITE_DEV_PROXY_TARGET": "http://app:8080",
+        "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS": "${SERVER_HOST:-localhost}"
+      },
+      "image": "weknora-tree/go:snapshot-1216",
+      "init": true,
+      "networks": {
+        "browser": null,
+        "default": null
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/frontend",
+          "target": "/src",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/deps",
+          "target": "/src/node_modules",
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./runtime/node",
+          "target": "/opt/node",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "working_dir": "/src",
+      "depends_on": {
+        "app": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "host_ip": "${BIND_ADDRESS:-0.0.0.0}",
+          "target": 9663,
+          "published": "${PORT:-9663}",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped"
+    },
+    "vector-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [],
+      "entrypoint": [
+        "/app/.venv/bin/python",
+        "-I",
+        "/relay.py"
+      ],
+      "environment": {
+        "MODEL_TLS": "api.siliconflow.cn"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "default": {},
+        "outbound": {}
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/scripts/model_relay.py",
+          "target": "/relay.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-I",
+          "/relay.py",
+          "--check"
+        ],
+        "timeout": "5s",
+        "interval": "15s",
+        "retries": 3,
+        "start_period": "10s",
+        "start_interval": "2s"
+      },
+      "restart": "unless-stopped"
+    },
+    "word-converter": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [],
+      "entrypoint": [
+        "/app/.venv/bin/python",
+        "-I",
+        "/word_converter.py"
+      ],
+      "environment": {
+        "HOME": "/tmp"
+      },
+      "image": "weknora-tree/docreader:snapshot-1216",
+      "networks": {
+        "word": null
+      },
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:mode=1777,size=768m"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./runtime/scripts/word_converter.py",
+          "target": "/word_converter.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "restart": "unless-stopped"
+    }
+  }
+}

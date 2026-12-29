@@ -13,17 +13,21 @@
       </div>
       <div class="recovery-controls">
         <div class="recovery-filters">
-          <t-select v-model="status" class="recovery-filter" :options="filters" @change="changeFilter" />
-          <t-button variant="outline" :loading="loading" @click="load">
+          <t-select v-model="status" class="recovery-filter" :options="filters" :disabled="retrying" @change="changeFilter" />
+          <t-button variant="outline" :loading="loading" :disabled="retrying" @click="load">
             {{ t('knowledgeEditor.wikiRecovery.refresh') }}
           </t-button>
+          <t-popconfirm v-if="canRetry && bulkAction" :content="t('knowledgeEditor.wikiRecovery.confirmBulk', { action: bulkAction.label })"
+            @confirm="retry(bulkAction.scope)">
+            <t-button variant="outline" theme="primary" :disabled="loading" :loading="retrying">{{ bulkAction.label }}</t-button>
+          </t-popconfirm>
         </div>
-        <div v-if="canEdit && failedIds.length > 0" class="recovery-batch-actions">
-          <t-checkbox :checked="selected.length === failedIds.length"
+        <div v-if="canRetry && failedIds.length > 0" class="recovery-batch-actions">
+          <t-checkbox :checked="selected.length === failedIds.length" :disabled="loading || retrying"
             @change="(checked: boolean) => selected = checked ? [...failedIds] : []">
             {{ t('knowledgeEditor.wikiRecovery.selectPage') }}
           </t-checkbox>
-          <t-button :disabled="selected.length === 0" :loading="retrying" @click="retry(selected)">
+          <t-button :disabled="loading || retrying || selected.length === 0" @click="retry(selected)">
             {{ t('knowledgeEditor.wikiRecovery.retrySelected', { count: selected.length }) }}
           </t-button>
         </div>
@@ -33,7 +37,7 @@
         <article v-for="doc in documents" :key="doc.knowledge_id" class="recovery-document">
           <div class="recovery-document-heading">
             <div class="recovery-document-title">
-              <t-checkbox v-if="canEdit && canRetry(doc)"
+              <t-checkbox v-if="canRetry && isRetryable(doc)" :disabled="loading || retrying"
                 :checked="selected.includes(doc.knowledge_id)" :aria-label="doc.title"
                 @change="(checked: boolean) => select(doc.knowledge_id, checked)" />
               <t-button variant="text" class="recovery-title" :title="doc.title"
@@ -55,7 +59,7 @@
             <br />
             {{ t('knowledgeEditor.wikiRecovery.usage', { calls: doc.model_calls, reported: doc.reported_calls, tokens: doc.reported_calls ? doc.tokens.toLocaleString() : '—' }) }}
           </div>
-          <details v-if="canRetry(doc)" class="recovery-error">
+          <details v-if="isRetryable(doc)" class="recovery-error">
             <summary>{{ t('knowledgeEditor.wikiRecovery.failureDetails') }}</summary>
             <pre>{{ doc.last_error }}</pre>
           </details>
@@ -63,8 +67,8 @@
             <t-button size="small" variant="text" @click="showPages(doc.knowledge_id)">
               {{ t('knowledgeEditor.wikiRecovery.relatedPages') }}
             </t-button>
-            <t-button v-if="canEdit && canRetry(doc)" size="small" variant="outline"
-              :loading="retrying" @click="retry([doc.knowledge_id])">{{ t('knowledgeEditor.wikiRecovery.retry') }}</t-button>
+            <t-button v-if="canRetry && isRetryable(doc)" size="small" variant="outline"
+              :disabled="loading || retrying" @click="retry([doc.knowledge_id])">{{ t('knowledgeEditor.wikiRecovery.retry') }}</t-button>
           </div>
         </article>
         <div v-if="!loading && documents.length === 0" class="recovery-empty" role="status">
@@ -93,12 +97,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { listWikiDocuments, retryWikiDocuments, listWikiPages, type WikiDocument, type WikiPage } from '@/api/wiki'
 
-const props = defineProps<{ knowledgeBaseId: string; canEdit?: boolean }>()
+import { collectWikiRetries, isRetryable, queueWikiRetries, type RetryScope } from './wikiRetry'
+
+const props = defineProps<{ knowledgeBaseId: string; canRetry?: boolean }>()
 const emit = defineEmits<{
   (event: 'open-source-doc', id: string): void
   (event: 'open-page', slug: string): void
@@ -112,8 +118,16 @@ const total = ref(0)
 const failedTotal = ref(0)
 const documents = ref<WikiDocument[]>([])
 const selected = ref<string[]>([])
-const canRetry = (doc: WikiDocument) => ['failed', 'partial'].includes(doc.wiki_status)
-const failedIds = computed(() => documents.value.filter(doc => canRetry(doc)).map(doc => doc.knowledge_id))
+const failedIds = computed(() => documents.value.filter(isRetryable).map(doc => doc.knowledge_id))
+const bulkAction = computed<{ scope: RetryScope; label: string } | null>(() => {
+  if (status.value === '' && (failedTotal.value || failedIds.value.length))
+    return { scope: 'all', label: t('knowledgeEditor.wikiRecovery.retryAll') }
+  if (status.value === 'failed' && total.value)
+    return { scope: 'failed', label: t('knowledgeEditor.wikiRecovery.retryFailedDocs') }
+  if (status.value === 'partial' && total.value)
+    return { scope: 'partial', label: t('knowledgeEditor.wikiRecovery.retryPartial') }
+  return null
+})
 const loading = ref(false)
 const retrying = ref(false)
 const error = ref('')
@@ -145,7 +159,7 @@ const filters = computed(() => [
   { value: 'completed', label: t('knowledgeEditor.wikiRecovery.completed') },
 ])
 let generation = 0
-async function load() {
+async function load(): Promise<void> {
   const request = ++generation
   const kbId = props.knowledgeBaseId
   loading.value = true
@@ -153,10 +167,15 @@ async function load() {
   try {
     const result = await listWikiDocuments(kbId, { status: status.value, page: page.value, page_size: 20 })
     if (request !== generation || kbId !== props.knowledgeBaseId) return
+    const lastPage = Math.max(1, Math.ceil(result.total / 20))
+    if (page.value > lastPage) {
+      page.value = lastPage
+      return await load()
+    }
     documents.value = result.documents
     total.value = result.total
     failedTotal.value = result.failed_total
-    selected.value = selected.value.filter(id => result.documents.some(doc => doc.knowledge_id === id && canRetry(doc)))
+    selected.value = selected.value.filter(id => failedIds.value.includes(id))
   } catch (e: any) {
     if (request === generation && kbId === props.knowledgeBaseId) error.value = e?.message || t('knowledgeEditor.wikiRecovery.loadFailed')
   } finally {
@@ -168,20 +187,39 @@ function changeFilter() { page.value = 1; void load() }
 function select(id: string, checked: boolean) {
   selected.value = checked ? [...selected.value, id] : selected.value.filter(value => value !== id)
 }
-async function retry(ids: string[]) {
-  if (retrying.value) return
+let retryGeneration = 0
+onBeforeUnmount(() => { retryGeneration++ })
+async function retry(target: string[] | RetryScope) {
+  if (!props.canRetry || retrying.value || loading.value) return
   const kbId = props.knowledgeBaseId
+  const request = ++retryGeneration
+  const active = () => request === retryGeneration && kbId === props.knowledgeBaseId && props.canRetry
   retrying.value = true
   error.value = ''
   try {
-    const result = await retryWikiDocuments(kbId, ids)
-    if (kbId !== props.knowledgeBaseId) return
-    MessagePlugin.success(t('knowledgeEditor.wikiRecovery.queued', { count: result.requeued }))
-    emit('retried')
+    const ids = Array.isArray(target) ? target : await collectWikiRetries(target, params => {
+      if (!active()) throw new Error()
+      return listWikiDocuments(kbId, params)
+    })
+    const result = await queueWikiRetries(ids, batch => {
+      if (!active()) throw new Error()
+      return retryWikiDocuments(kbId, batch)
+    })
+    if (!active()) return
+    selected.value = []
+    if (result.queued) {
+      MessagePlugin.success(t('knowledgeEditor.wikiRecovery.queued', { count: result.queued }))
+      emit('retried')
+    }
     await load()
+    if (!active()) return
+    if (!ids.length) MessagePlugin.info(t('knowledgeEditor.wikiRecovery.noRetries'))
+    if (result.remaining) {
+      error.value = [t('knowledgeEditor.wikiRecovery.notQueued', { count: result.remaining }), result.error, error.value].filter(Boolean).join(' ')
+    }
   } catch (e: any) {
-    if (kbId === props.knowledgeBaseId) error.value = e?.message || t('knowledgeEditor.wikiRecovery.retryFailed')
-  } finally { retrying.value = false }
+    if (active()) error.value = e?.message || t('knowledgeEditor.wikiRecovery.retryFailed')
+  } finally { if (request === retryGeneration) retrying.value = false }
 }
 
 const pagesVisible = ref(false)
@@ -211,6 +249,7 @@ function showPages(id: string) {
 }
 function openPage(slug: string) { pagesVisible.value = false; visible.value = false; emit('open-page', slug) }
 watch(() => props.knowledgeBaseId, () => {
+  retryGeneration++; retrying.value = false; total.value = 0
   generation++; pagesGeneration++; documents.value = []; selected.value = []; failedTotal.value = 0
   pagesVisible.value = false; page.value = 1; void load()
 })
@@ -249,9 +288,9 @@ defineExpose({ refresh: (finished = false) => { if (visible.value || finished) v
 .recovery-intro .t-icon { flex-shrink: 0; margin-top: 2px; }
 .recovery-intro p { margin: 0; }
 .recovery-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
-.recovery-filters { display: flex; align-items: center; gap: 8px; }
+.recovery-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .recovery-filter { width: 180px; }
-.recovery-batch-actions { display: flex; align-items: center; gap: 16px; margin-left: auto; white-space: nowrap; }
+.recovery-batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-left: auto; white-space: nowrap; }
 .recovery-batch-actions :deep(.t-checkbox) { min-height: 32px; }
 .recovery-batch-actions :deep(.t-checkbox__label) { white-space: nowrap; line-height: 22px; }
 .recovery-list { display: block; width: 100%; min-width: 0; }

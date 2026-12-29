@@ -44,6 +44,7 @@ export interface SyncDeletedItem {
 }
 
 export interface SyncResultDetail {
+  awaiting_review?: number
   total?: number
   created?: number
   updated?: number
@@ -100,8 +101,8 @@ export function getConnectorTypes() {
   return get('/api/v1/datasource/types')
 }
 
-export function listDataSources(kbId: string) {
-  return get(`/api/v1/datasource?kb_id=${encodeURIComponent(kbId)}`)
+export function listDataSources(kbId: string, library = false) {
+  return get(library ? '/api/v1/datasource?target=document_library' : `/api/v1/datasource?kb_id=${encodeURIComponent(kbId)}`)
 }
 
 export function getDataSource(id: string) {
@@ -113,8 +114,8 @@ function validationRequestConfig(type?: string) {
   return type === 'wecom_drive' ? { timeout: 120000 } : undefined
 }
 
-export function createDataSource(data: Partial<DataSource>) {
-  return post('/api/v1/datasource', data, validationRequestConfig(data.type))
+export function createDataSource(data: Partial<DataSource>, library = false) {
+  return post(library ? '/api/v1/datasource?target=document_library' : '/api/v1/datasource', data, validationRequestConfig(data.type))
 }
 
 export function updateDataSource(id: string, data: Partial<DataSource>) {

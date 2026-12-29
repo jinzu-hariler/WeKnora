@@ -155,6 +155,7 @@
           <div class="paper"><DocumentFileIcon :file-name="focus.file_name"/></div>
         </div>
         <h3 class="title">{{ focus.title }}</h3>
+        <t-alert v-if="focus.source?.removed" theme="warning" :message="t('datasource.library.removed')" />
         <t-alert v-if="focus.review_note" theme="warning" :message="w('reviewHold')" @click="emit('history',focus)" />
         <div class="meta"><b>V{{ focus.current_version }}</b>{{ formatFileSize(focus.file_size) }}<span class="status" :class="{warn:problem(focus)}"><i/>{{ status(focus) }}</span></div>
         <div v-if="!bin" class="quick">
@@ -169,6 +170,14 @@
             <dt>{{ activation('effective') }}</dt><dd>{{ focus.effective_version ? 'V' + focus.effective_version : activation('inactive') }}</dd>
           </template>
           <dt>{{ w('folders') }}</dt><dd>/{{ focus.folder_path }}</dd>
+          <template v-if="focus.source">
+            <dt>{{ t('datasource.library.title') }}</dt><dd>{{ focus.source.name }} · V{{ focus.source.version }}</dd>
+            <dt>{{ t('datasource.library.path') }}</dt><dd>
+              <a v-if="focus.source.url" :href="focus.source.url" target="_blank" rel="noopener noreferrer">{{ focus.source.path || focus.file_name }}</a>
+              <template v-else>{{ focus.source.path || focus.file_name }}</template>
+            </dd>
+            <dt>{{ t('datasource.library.synced') }}</dt><dd>{{ date(focus.source.synced_at) }}</dd>
+          </template>
           <dt>{{ bin?t('documentLibrary.bin.time'):w('updated') }}</dt><dd>{{ date(timestamp(focus)) }}</dd>
           <template v-if="bin"><dt>{{ t('documentLibrary.bin.actor') }}</dt><dd>{{ focus.deleted_by || '—' }}</dd></template>
           <template v-if="!legacy"><dt>{{ w('links') }}</dt><dd>{{ w('sync',{ n:focus.synced_count || 0,total:focus.link_count || 0 }) }}</dd></template>
@@ -334,7 +343,7 @@ const filtered = computed(()=>{
     if (folder.value && d.folder_path!==folder.value && !d.folder_path?.startsWith(folder.value+'/')) return false
     if (kind.value && kind.value!==extension(d)) return false
     if (kb.value === 'unlinked' ? Number(d.link_count) > 0 : kb.value && !d.link_ids?.includes(kb.value)) return false
-    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,...(d.link_names || [])].some(v=>v?.toLowerCase().includes(term))
+    return !term || [d.title,d.file_name,d.folder_path,d.deleted_by,d.source?.name,d.source?.path,...(d.link_names || [])].some(v=>v?.toLowerCase().includes(term))
   }).sort((a,b)=>{
     if (!bin.value) {
       const pin = Number(pinned.value.includes(b.id))-Number(pinned.value.includes(a.id))

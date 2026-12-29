@@ -1,0 +1,24 @@
+# Local source app and Vite. The data services live in an SSH-connected Docker project.
+services:
+  app:
+    labels:
+      weknora.dev.data: "${WK_DATA_CONTEXT:?missing remote Docker context}"
+    depends_on:
+      postgres: !reset null
+      redis: !reset null
+      docreader: !reset null
+      word-converter: !reset null
+    environment:
+      DB_HOST: "${WK_BRIDGE:?missing local bridge}"
+      DB_PORT: "29631"
+      REDIS_ADDR: "${WK_BRIDGE}:29632"
+      DOCREADER_ADDR: "${WK_BRIDGE}:29633"
+      WEKNORA_WORD_CONVERTER: "http://${WK_BRIDGE}:29634/convert"
+      AUTO_MIGRATE: "false"
+      AUTO_RECOVER_DIRTY: "false"
+    volumes:
+      - type: bind
+        source: ${HOME}/.cache/weknora-tree-dev/remote-files
+        target: /data/files
+        bind:
+          create_host_path: false

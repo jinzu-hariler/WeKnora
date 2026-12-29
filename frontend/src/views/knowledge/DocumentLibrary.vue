@@ -5,6 +5,10 @@
       :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @history="openVersions" @links="openLinks"
       @read="doc => readVersion(doc.id, doc.current_version, undefined, doc.file_name)">
       <template v-if="editable && directActivation" #upload>
+        <t-button v-if="canRetrySync" theme="default" variant="outline" @click="sourcesVisible = true">
+          <template #icon><t-icon name="data-base" /></template>
+          {{ t('datasource.library.title') }}
+        </t-button>
         <MediaExports v-if="routing?.media_id" :kb="routing.media_id" />
         <t-button theme="default" variant="outline" @click="folderInput?.click()">
           <template #icon><t-icon name="folder-open" /></template>
@@ -38,6 +42,13 @@
         <DocumentUploadBatch v-if="directActivation" @review="openReview" @skip="skipReview" />
       </template>
     </LibraryBrowser>
+
+    <t-dialog v-if="sourcesVisible && canRetrySync" :visible="true" :header="t('datasource.library.title')"
+      :footer="false" width="min(900px, 94vw)" :close-on-overlay-click="false" @close="closeSources">
+      <div style="max-height: 68vh; overflow: auto; padding: 0 4px 12px">
+        <DataSourceSettings library kb-id="" />
+      </div>
+    </t-dialog>
 
     <t-dialog v-if="reader" :visible="true" :header="reader.compare ? t('documentLibrary.desk.compare') : t('documentLibrary.desk.preview')"
       :footer="false" width="min(1080px, 94vw)" @close="reader=null">
@@ -167,6 +178,7 @@ import type { DocumentUpload } from '@/stores/documentUploadQueue'
 import { collectDroppedFiles } from '../platform/collectDroppedFiles'
 import { defineAsyncComponent } from 'vue'
 const PdfSourceViewer = defineAsyncComponent(() => import('@/components/source-preview/PdfSourceViewer.vue'))
+const DataSourceSettings = defineAsyncComponent(() => import('./settings/DataSourceSettings.vue'))
 import MediaExports from './components/MediaExports.vue'
 import LibraryBrowser from './components/LibraryBrowser.vue'
 import { compareParagraphs } from './documentWorkspace'
@@ -189,6 +201,11 @@ const { t } = useI18n()
 const queue = useDocumentUploads()
 const a = (key: string) => t('documentLibrary.activation.' + key)
 const canRetrySync = computed(() => auth.hasRole('admin'))
+const sourcesVisible = ref(false)
+function closeSources() {
+  sourcesVisible.value = false
+  void loadDocuments()
+}
 const effectiveVersion = ref(0)
 const baseline = ref(0)
 const linkVersion = ref(0)
@@ -455,6 +472,7 @@ async function confirmReview(action: 'new' | 'version') {
 }
 
 watch([() => auth.user?.id, () => auth.effectiveTenantId, editable], () => {
+  sourcesVisible.value = false
   checking.value = undefined
   inboxFailed.value = false
   reviewItem.value = null

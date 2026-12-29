@@ -79,6 +79,10 @@ type DataSource struct {
 	// Target knowledge base ID
 	KnowledgeBaseID string `json:"knowledge_base_id" gorm:"index"`
 
+	// Set only by the server for a workspace library source. Never accept an
+	// actor from the connector settings or run a sync as the scheduler.
+	LibraryOwnerID string `json:"-" gorm:"size:36;not null;default:''"`
+
 	// User-friendly name
 	Name string `json:"name"`
 
@@ -138,6 +142,10 @@ type DataSource struct {
 // TableName specifies the table name for DataSource
 func (d *DataSource) TableName() string {
 	return "data_sources"
+}
+
+func (d *DataSource) IsLibrarySource() bool {
+	return d.KnowledgeBaseID == "" && d.LibraryOwnerID != ""
 }
 
 // BeforeCreate hook to generate UUID
@@ -420,6 +428,8 @@ type SyncCursor struct {
 
 // SyncResult summarizes the outcome of a sync operation
 type SyncResult struct {
+	AwaitingReview int `json:"awaiting_review,omitempty"`
+
 	// Total items processed
 	Total int `json:"total"`
 
