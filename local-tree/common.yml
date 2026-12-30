@@ -58,6 +58,9 @@ services:
       - path: .private/app.env
         format: raw
     environment:
+      # Retire legacy selectors inherited from private app.env, including on image rollback.
+      MEDIA_EXPORT_TENANT: null
+      MEDIA_EXPORT_KB: null
       DB_DRIVER: postgres
       DB_HOST: postgres
       DB_PORT: "5432"

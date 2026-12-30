@@ -120,24 +120,6 @@
         },
         {
           "type": "bind",
-          "source": "./runtime/media-python",
-          "target": "/opt/media-python",
-          "read_only": true,
-          "bind": {
-            "create_host_path": false
-          }
-        },
-        {
-          "type": "bind",
-          "source": "./runtime/media-reference",
-          "target": "/opt/media-reference",
-          "read_only": true,
-          "bind": {
-            "create_host_path": false
-          }
-        },
-        {
-          "type": "bind",
           "source": "./runtime/migrations",
           "target": "/app/migrations",
           "read_only": true,

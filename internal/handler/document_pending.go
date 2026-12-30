@@ -101,6 +101,7 @@ func (h *DocumentLibraryHandler) StageLibraryUpload(c *gin.Context) {
 		revisionError(c, status, err.Error())
 		return
 	}
+	libraryAuditTarget(c, row.ID, 0)
 	c.JSON(200, gin.H{"success": true, "data": row})
 }
 
@@ -124,6 +125,9 @@ func (h *DocumentLibraryHandler) stageLibraryBody(c *gin.Context, name string, b
 	// Store only server-computed scores. A lookup failure must never lose the original.
 	row.Comparison, row.Preview, _ = h.compareLibraryBody(c, name, body, &in)
 	err = h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := recheckLibrary(c, tx, types.OrgRoleEditor); err != nil {
+			return err
+		}
 		if tx.Dialector.Name() == "postgres" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", fmt.Sprint(tenant, ":file:", hash)).Error; err != nil {
 				return err
@@ -157,6 +161,9 @@ func (h *DocumentLibraryHandler) stageLibraryBody(c *gin.Context, name string, b
 	})
 	if (err != nil || path != row.ObjectPath) && (!strings.HasPrefix(path, "resource://") || !strings.HasPrefix(http.DetectContentType(body), "image/")) {
 		_ = storage.DeleteFile(ctx, path)
+	}
+	if errors.Is(err, errLibraryRevoked) {
+		return nil, 403, err
 	}
 	if errors.Is(err, errReviewRequired) {
 		return nil, 409, errors.New("文件已入库，请刷新后重试")
@@ -222,14 +229,19 @@ func (h *DocumentLibraryHandler) refreshPendingComparison(c *gin.Context, row *p
 	if err != nil {
 		return err
 	}
-	r := h.db.WithContext(c.Request.Context()).Model(row).Where("tenant_id=? AND skipped=?", row.TenantID, false).Select("Comparison", "Preview").Updates(row)
-	if r.Error != nil {
-		return r.Error
-	}
-	if r.RowsAffected != 1 {
-		return errReviewRequired
-	}
-	return nil
+	return h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := recheckLibrary(c, tx, types.OrgRoleEditor); err != nil {
+			return err
+		}
+		r := tx.Model(row).Where("tenant_id=? AND skipped=?", row.TenantID, false).Select("Comparison", "Preview").Updates(row)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return errReviewRequired
+		}
+		return nil
+	})
 }
 
 // Legacy originals are isolated from version creation, indexing and routing.
@@ -242,7 +254,9 @@ func (h *DocumentLibraryHandler) backfillPendingComparisons() {
 	for i := range rows {
 		row := &rows[i]
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		err := h.refreshPendingComparison(mediaContext(ctx, row.TenantID), row)
+		task := &gin.Context{Request: (&http.Request{}).WithContext(types.WithExecutionTenant(ctx, row.TenantID))}
+		task.Set(types.TenantIDContextKey.String(), row.TenantID)
+		err := h.refreshPendingComparison(task, row)
 		cancel()
 		if err != nil {
 			log.Printf("pending comparison failed for %s", row.ID)
@@ -279,6 +293,10 @@ func (h *DocumentLibraryHandler) CheckPendingUpload(c *gin.Context) {
 	}
 	if refresh {
 		if err := h.refreshPendingComparison(c, row); err != nil {
+			if errors.Is(err, errLibraryRevoked) {
+				revisionError(c, 403, err.Error())
+				return
+			}
 			revisionError(c, 502, "待核验原件比对失败，请刷新重试")
 			return
 		}
@@ -305,8 +323,24 @@ func (h *DocumentLibraryHandler) SkipPendingUpload(c *gin.Context) {
 	if db == nil {
 		return
 	}
-	result := db.Model(&pendingUpload{}).Where("id=?", c.Param("pending")).Update("skipped", true)
-	if result.Error != nil || result.RowsAffected != 1 {
+	err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := recheckLibrary(c, tx, types.OrgRoleEditor); err != nil {
+			return err
+		}
+		result := tx.Model(&pendingUpload{}).Where("tenant_id=? AND skipped=? AND id=?", documentLibraryTenant(c), false, c.Param("pending")).Update("skipped", true)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errReviewRequired
+		}
+		return nil
+	})
+	if errors.Is(err, errLibraryRevoked) {
+		revisionError(c, 403, err.Error())
+		return
+	}
+	if err != nil {
 		revisionError(c, 409, "待核验状态已变化，请刷新")
 		return
 	}

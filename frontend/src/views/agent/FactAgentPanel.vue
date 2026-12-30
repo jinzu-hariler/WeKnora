@@ -43,16 +43,16 @@
         </template>
         <template v-else>
           <template v-if="tab==='history' && data.failures?.length && !offset">
-            <strong>近期未完成的自动核查（最多 20 项）</strong>
+            <strong>近期未完成的核查（最多 20 项）</strong>
             <router-link v-for="f in data.failures" :key="f.Slug" :to="target(f.Slug)">{{ f.Title }} · {{ f.Problem }} ↗</router-link>
           </template>
-          <small>点击页面查看来源证据、处理建议及复检记录。</small>
+          <small>仅同一条件下不能同时成立的事实进入待处理冲突。证据不足与待复检只在记录中展示。</small>
           <router-link class="entry" v-for="item in data.runs" :key="item.Slug+item.CreatedAt" :to="target(item.Slug)">
             <span>{{ item.Title }} ↗</span>
             <small>V{{ item.Version }} · {{ actors[item.Actor] || '人工操作' }} · {{ new Date(item.CreatedAt).toLocaleString() }}</small>
-            <t-tag :theme="item.State==='clear'?'success':'warning'">{{ states[item.State] }}</t-tag>
+            <t-tag :theme="item.RuleVersion===2 && item.State==='clear'?'success':'warning'">{{ item.RuleVersion===2 ? states[item.State] : '旧规则 · 待重新核查' }}</t-tag>
           </router-link>
-          <t-empty v-if="!data.runs?.length" :description="tab==='pending'?'当前库暂无待处理事项':'当前库暂无核查记录'" />
+          <t-empty v-if="!data.runs?.length" :description="tab==='pending'?'当前库暂无待处理冲突':'当前库暂无核查记录'" />
         </template>
         <div v-if="tab!=='settings' && (offset || more)" class="row">
           <t-button variant="outline" :disabled="!offset" @click="reload(offset-30)">上一页</t-button>
@@ -74,10 +74,10 @@ import type { RoutingAgent } from '@/api/document-library'
 
 const { t } = useI18n()
 const props=defineProps<{routing:RoutingAgent}>()
-const tabs={settings:'配置',test:'调试',history:'执行记录',pending:'待处理'}
+const tabs={settings:'配置',test:'调试',history:'执行记录',pending:'待处理冲突'}
 type Tab=keyof typeof tabs
 type Config={model_id:string;prompt:string;hour:number;auto_check:boolean;daily:boolean}
-type Row={Slug:string;Title:string;Version:number;State:string;Actor:string;CreatedAt:string}
+type Row={Slug:string;Title:string;Version:number;RuleVersion:number;State:string;Actor:string;CreatedAt:string}
 type Info={config:Config;pending:number;more:boolean;runs:Row[];failures:{Slug:string;Title:string;Problem:string}[]}
 const states:Record<string,string>={clear:'通过',wiki:'待确认修正',source:'待核对原件',uncertain:'证据不足',applied:'待复检'}
 const actors:Record<string,string>={daily:'定时巡检',incremental:'新增与更新'}

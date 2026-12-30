@@ -14,6 +14,4 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ${HOME}/.cache/weknora-tree-dev/media-python:/opt/media-python:ro
-      - ${HOME}/.cache/weknora-tree-dev/media-reference:/opt/media-reference:ro
       - ../migrations:/app/migrations:ro

@@ -51,6 +51,9 @@ func TestWikiFactReview(t *testing.T) {
 	sql, e = os.ReadFile("../../migrations/sqlite/000071_wiki_fact_agent.up.sql")
 	require.NoError(t, e)
 	require.NoError(t, db.Exec(string(sql)).Error)
+	sql, e = os.ReadFile("../../migrations/sqlite/000077_wiki_fact_rules.up.sql")
+	require.NoError(t, e)
+	require.NoError(t, db.Exec(string(sql)).Error)
 	require.NoError(t, db.AutoMigrate(&routingSettings{}, &businessAgentControl{}))
 	require.NoError(t, db.Create(&routingSettings{TenantID: 1, AdvisorID: "a", ModelID: "unavailable-routing-model"}).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE knowledges(id text,tenant_id int,knowledge_base_id text,deleted_at text,parse_status text,enable_status text,metadata text,file_name text,title text);
@@ -60,7 +63,7 @@ func TestWikiFactReview(t *testing.T) {
  INSERT INTO knowledges VALUES ('k',1,'a',NULL,'completed','enabled','{}','test.pdf','');
  INSERT INTO chunks VALUES ('c',1,'a','k',NULL,true,'时限为24小时',3,'text');`).Error)
 	wiki := &factWikiMock{page: types.WikiPage{ID: "p", KnowledgeBaseID: "a", TenantID: 1, Status: "published", Version: 1, Content: "时限为30天", SourceRefs: types.StringArray{"k"}, ChunkRefs: types.StringArray{"c"}}}
-	chat := &routingChat{started: make(chan string, 5), respond: make(chan string, 5)}
+	chat := &routingChat{started: make(chan string, 8), respond: make(chan string, 8)}
 	h := WikiPageHandler{db: db, kbService: factKBMock{}, wikiService: wiki, models: routingModels{llm: chat}}
 	prev := ""
 	call := func(action string, want int) {
@@ -78,10 +81,19 @@ func TestWikiFactReview(t *testing.T) {
 			prev = row.ID
 		}
 	}
-	chat.respond <- `{"State":"wiki","Reason":"时限不符","Before":"时限为30天","After":"时限为24小时","Evidence":[{"ID":"c","Quote":"时限为24小时"}]}`
+	chat.respond <- `{"State":"wiki","Subject":"服务","Metric":"时限","Scope":"当前申请","Left":"30天","Right":"24小时","Reason":"时限不符","Before":"时限为30天","After":"时限为24小时","Evidence":[{"ID":"c","Quote":"时限为24小时"}]}`
 	call("check", 200)
+	chat.respond <- `{"State":"uncertain","Reason":"这轮缺乏信息"}`
+	call("check", 200)
+	var retained wikiFactReview
+	require.NoError(t, db.Where("id=?", prev).Take(&retained).Error)
+	require.Equal(t, "wiki", retained.State)
+	require.Contains(t, retained.Payload, "这轮缺乏信息")
 	chat.respond <- ""
 	call("check", 504)
+	var timeout wikiFactAttempt
+	require.NoError(t, db.Where("origin='manual' AND page_id='p'").Take(&timeout).Error)
+	require.Contains(t, timeout.Problem, "超时")
 	chat.respond <- "invalid json"
 	call("check", 422)
 	require.Equal(t, 1, wiki.page.Version)
@@ -112,16 +124,16 @@ func TestWikiFactReview(t *testing.T) {
 	require.Empty(t, kind)
 	cfg.AutoSince = now.Unix() - 600
 	require.NoError(t, db.Create(&cfg).Error)
-	q,_:=factQueue(db,cfg,now)
- var total int64
- require.NoError(t,q.Select("p.id").Count(&total).Error)
- require.EqualValues(t,1,total)
- require.NoError(t,setBusiness(db,1,[]string{"fact"},"paused"))
- h.factTick()
- require.NoError(t,db.Model(&wikiFactAttempt{}).Count(&total).Error)
- require.Zero(t,total)
- require.NoError(t,setBusiness(db,1,[]string{"fact"},"running"))
- wiki.page.Version = 3
+	q, _ := factQueue(db, cfg, now)
+	var total int64
+	require.NoError(t, q.Select("p.id").Count(&total).Error)
+	require.EqualValues(t, 1, total)
+	require.NoError(t, setBusiness(db, 1, []string{"fact"}, "paused"))
+	h.factTick()
+	require.NoError(t, db.Model(&wikiFactAttempt{}).Count(&total).Error)
+	require.Zero(t, total)
+	require.NoError(t, setBusiness(db, 1, []string{"fact"}, "running"))
+	wiki.page.Version = 3
 	chat.started = make(chan string, 3)
 	chat.respond <- `{"State":"clear","Reason":"一致","Evidence":[{"ID":"c","Quote":"时限为24小时"}]}`
 	h.factTick()
@@ -158,7 +170,7 @@ func TestWikiFactReview(t *testing.T) {
 }
 func TestWikiFactSource(t *testing.T) {
 	s := factSnapshot{Parts: []factPart{{"a", "a", "A", "时限24小时", 1, 1}, {"b", "b", "B", "时限30天", 1, 1}}}
-	r := factResult{State: "source", Reason: "不同", Target: "a", Evidence: []factQuote{{"a", "时限24小时"}, {"b", "时限30天"}}}
+	r := factResult{State: "source", Subject: "服务", Metric: "时限", Scope: "当前申请", Left: "24小时", Right: "30天", Reason: "不同", Target: "a", Evidence: []factQuote{{"a", "时限24小时"}, {"b", "时限30天"}}}
 	require.True(t, validateFact(s, r, factResult{}))
 	old := factRecord(s, r)
 	require.False(t, sourceUpdated(old, s))

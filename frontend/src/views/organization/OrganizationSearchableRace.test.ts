@@ -57,6 +57,7 @@ function setup(t: TestContext) {
     '@/utils/resourceSorting': resourceSorting,
     '@/utils/card-list-badge': { shouldShowOrgRelationTag },
     '@/api/organization': api,
+    '@/api/document-library': { getLibraryAccess: async () => ({ data: { sources: [], organizations: [], can_share: false } }) },
   })
   t.after(() => pinia.disposePinia(root))
 

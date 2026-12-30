@@ -85,7 +85,7 @@ func (h *WikiPageHandler) FactAgent(c *gin.Context) {
 	}
 	type row struct {
 		Title, Slug, State, Actor string
-		Version                   int
+		Version, RuleVersion      int
 		CreatedAt                 time.Time
 	}
 	var runs []row
@@ -94,13 +94,29 @@ func (h *WikiPageHandler) FactAgent(c *gin.Context) {
 	q := func() *gorm.DB {
 		return db.Table("wiki_fact_reviews r").Joins("JOIN wiki_pages p ON p.id=r.page_id AND p.tenant_id=r.tenant_id AND p.knowledge_base_id=r.knowledge_base_id").Where("r.tenant_id=? AND r.knowledge_base_id=? AND p.deleted_at IS NULL AND p.status='published'", t, k)
 	}
-	if q().Where(latest).Where("r.state <> 'clear'").Count(&pending).Error != nil {
+	// Count and paginate the same set. Most reviews are clear and never need
+	// their page or citations loaded. Never count a stale snapshot as a conflict.
+	var candidates []struct {
+		types.WikiPage
+		ReviewID    string
+		Fingerprint string
+	}
+	if err := q().Where(latest).Where("r.rule_version=? AND r.version=p.version AND r.state IN ('wiki','source') AND p.page_type NOT IN ('index','log')", factRuleVersion).
+		Select("p.*,r.id AS review_id,r.fingerprint").Scan(&candidates).Error; err != nil {
 		revisionError(c, 500, "读取待处理事项失败")
 		return
 	}
+	currentIDs := []string{}
+	for _, item := range candidates {
+		snapshot, err := factSources(db, &item.WikiPage)
+		if err == nil && snapshot.fingerprint() == item.Fingerprint {
+			currentIDs = append(currentIDs, item.ReviewID)
+		}
+	}
+	pending = int64(len(currentIDs))
 	query := q()
 	if c.Query("pending") == "1" {
-		query = query.Where(latest).Where("r.state <> 'clear'")
+		query = query.Where("r.id IN ?", currentIDs)
 	}
 	offset := 0
 	if c.Query("offset") != "" {
@@ -113,7 +129,7 @@ func (h *WikiPageHandler) FactAgent(c *gin.Context) {
 		}
 		offset = params.Offset
 	}
-	if query.Select("p.title,p.slug,r.version,r.state,r.actor,r.created_at").Order("r.created_at DESC,r.id").Offset(offset).Limit(31).Scan(&runs).Error != nil {
+	if query.Select("p.title,p.slug,r.version,r.rule_version,r.state,r.actor,r.created_at").Order("r.created_at DESC,r.id").Offset(offset).Limit(31).Scan(&runs).Error != nil {
 		revisionError(c, 500, "读取记录失败")
 		return
 	}
@@ -121,7 +137,7 @@ func (h *WikiPageHandler) FactAgent(c *gin.Context) {
 		Title, Slug, Problem, Origin string
 		Started                      int64
 	}
-	if db.Table("wiki_fact_attempts a").Joins("JOIN wiki_pages p ON p.id=a.page_id AND p.tenant_id=a.tenant_id AND p.knowledge_base_id=a.knowledge_base_id").Where("a.tenant_id=? AND a.knowledge_base_id=? AND p.deleted_at IS NULL AND p.status='published' AND a.problem<>'' AND a.version=p.version AND NOT EXISTS (SELECT 1 FROM wiki_fact_reviews r WHERE r.tenant_id=a.tenant_id AND r.page_id=p.id AND r.version=p.version AND r.knowledge_base_id=a.knowledge_base_id)", t, k).Select("p.title,p.slug,a.problem,a.origin,a.started").Order("a.started DESC").Limit(20).Scan(&failures).Error != nil {
+	if db.Table("wiki_fact_attempts a").Joins("JOIN wiki_pages p ON p.id=a.page_id AND p.tenant_id=a.tenant_id AND p.knowledge_base_id=a.knowledge_base_id").Where("a.tenant_id=? AND a.knowledge_base_id=? AND p.deleted_at IS NULL AND p.status='published' AND a.problem<>'' AND a.version=p.version", t, k).Select("p.title,p.slug,a.problem,a.origin,a.started").Order("a.started DESC").Limit(20).Scan(&failures).Error != nil {
 		revisionError(c, 500, "读取异常失败")
 		return
 	}
@@ -170,7 +186,7 @@ func factQueue(db *gorm.DB, a wikiFactAgent, now time.Time) (*gorm.DB, int64) {
 		Joins("LEFT JOIN wiki_fact_attempts a ON a.tenant_id=p.tenant_id AND a.knowledge_base_id=p.knowledge_base_id AND a.page_id=p.id AND a.version=p.version").
 		Where("p.tenant_id=? AND p.knowledge_base_id=? AND p.deleted_at IS NULL AND p.status='published' AND p.page_type NOT IN ('index','log')", a.TenantID, a.KnowledgeBaseID).
 		Where("p.updated_at<=?", now.Add(-time.Minute).UTC()).
-		Where("NOT EXISTS (SELECT 1 FROM wiki_fact_reviews r WHERE r.page_id=p.id AND r.tenant_id=p.tenant_id AND r.knowledge_base_id=p.knowledge_base_id AND r.version=p.version AND (r.created_at>=? OR r.state<>'clear') AND NOT EXISTS (SELECT 1 FROM wiki_fact_reviews n WHERE n.previous_id=r.id AND n.tenant_id=r.tenant_id AND n.page_id=r.page_id))", time.Unix(sweep, 0).UTC())
+		Where("NOT EXISTS (SELECT 1 FROM wiki_fact_reviews r WHERE r.page_id=p.id AND r.tenant_id=p.tenant_id AND r.knowledge_base_id=p.knowledge_base_id AND r.version=p.version AND (r.created_at>=? OR r.state IN ('wiki','source','applied') OR r.rule_version<?) AND NOT EXISTS (SELECT 1 FROM wiki_fact_reviews n WHERE n.previous_id=r.id AND n.tenant_id=r.tenant_id AND n.page_id=r.page_id))", time.Unix(sweep, 0).UTC(), factRuleVersion)
 	if sweep == 0 {
 		query = query.Where("p.updated_at>=? AND a.page_id IS NULL", time.Unix(a.AutoSince, 0).UTC())
 	} else {
@@ -247,7 +263,7 @@ func (h *WikiPageHandler) runFactAgent(a wikiFactAgent, now time.Time) {
 		attempt.Problem = err.Error()
 	} else {
 		entry := wikiFactReview{ID: uuid.NewString(), TenantID: t, KnowledgeBaseID: k, PageID: p.ID, PreviousID: last.ID, Actor: kind, Version: p.Version, Fingerprint: s.fingerprint()}
-		_, attempt.Problem = h.runFactCheck(ctx, page, a, prior, s, &entry)
+		_, attempt.Problem = h.runFactCheck(ctx, page, a, last, prior, s, &entry)
 	}
 	if parent.Err() == nil {
 		h.db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&attempt)

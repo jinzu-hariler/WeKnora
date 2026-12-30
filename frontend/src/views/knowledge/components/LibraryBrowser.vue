@@ -16,6 +16,7 @@
       <button class="icon" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="emit('refresh')"><t-icon name="refresh" /></button>
       <slot name="upload"/>
     </header>
+    <slot name="source" />
     <slot name="queue"/>
     <div class="workspace">
       <nav>
@@ -77,7 +78,7 @@
         </div>
         <div v-if="checked.length" class="selection">
           <strong>{{ w('selected',{ n: checked.length }) }}</strong>
-          <button v-if="!bin" @click="batchDownload" :disabled="zipping">{{ zipping ? w('packing') : t('knowledgeBase.batchDownload') }}</button>
+          <button v-if="!bin && canDownload" @click="batchDownload" :disabled="zipping">{{ zipping ? w('packing') : t('knowledgeBase.batchDownload') }}</button>
           <button v-if="!bin && canManage" @click="ask('move',checked)">{{ w('move') }}</button>
           <button v-if="!bin && canManage" @click="ask('trash',checked)">{{ t('documentLibrary.bin.confirm') }}</button>
           <button v-if="bin" :disabled="checked.some(d=>d.purging)" @click="ask('restore',checked)">{{ t('documentLibrary.bin.restore') }}</button>
@@ -134,7 +135,7 @@
               <time class="date" :title="date(timestamp(doc))">{{ date(timestamp(doc),true) }}</time>
               <div class="ops" @click.stop>
                 <template v-if="!bin">
-                  <button v-for="act in ['favorite','history','download']" :key="act" class="icon" :title="actionTitle(doc,act)" :aria-label="actionTitle(doc,act)" @click="run(doc,act)">
+                  <button v-for="act in canDownload ? ['favorite','history','download'] : ['favorite','history']" :key="act" class="icon" :title="actionTitle(doc,act)" :aria-label="actionTitle(doc,act)" @click="run(doc,act)">
                     <t-icon :class="{star:act==='favorite' && starred.includes(doc.id)}" :name="act==='favorite' && starred.includes(doc.id) ? 'star-filled' : act==='favorite'?'star':act"/>
                   </button>
                 </template>
@@ -159,7 +160,7 @@
         <t-alert v-if="focus.review_note" theme="warning" :message="w('reviewHold')" @click="emit('history',focus)" />
         <div class="meta"><b>V{{ focus.current_version }}</b>{{ formatFileSize(focus.file_size) }}<span class="status" :class="{warn:problem(focus)}"><i/>{{ status(focus) }}</span></div>
         <div v-if="!bin" class="quick">
-          <t-button variant="outline" @click="run(focus,'download')"><t-icon name="download"/>{{ t('documentLibrary.download') }}</t-button>
+          <t-button v-if="canDownload" variant="outline" @click="run(focus,'download')"><t-icon name="download"/>{{ t('documentLibrary.download') }}</t-button>
           <button v-for="act in ['favorite','pin']" :key="act" :title="actionTitle(focus,act)" :aria-label="actionTitle(focus,act)" class="icon" @click="run(focus,act)">
             <t-icon :name="act==='favorite' ? starred.includes(focus.id)?'star-filled':'star':'pin'" :class="{star:act==='favorite'?starred.includes(focus.id):pinned.includes(focus.id)}"/>
           </button>
@@ -180,7 +181,10 @@
           </template>
           <dt>{{ bin?t('documentLibrary.bin.time'):w('updated') }}</dt><dd>{{ date(timestamp(focus)) }}</dd>
           <template v-if="bin"><dt>{{ t('documentLibrary.bin.actor') }}</dt><dd>{{ focus.deleted_by || '—' }}</dd></template>
-          <template v-if="!legacy"><dt>{{ w('links') }}</dt><dd>{{ w('sync',{ n:focus.synced_count || 0,total:focus.link_count || 0 }) }}</dd></template>
+          <template v-if="!legacy">
+            <dt>{{ targetLabel ? t('documentLibrary.sharing.visibleLinks') : w('links') }}</dt>
+            <dd>{{ focus.link_count ? w('sync', { n:focus.synced_count || 0, total:focus.link_count }) : unlinkedLabel }}</dd>
+          </template>
         </dl>
         <section class="shortcuts">
           <template v-if="!bin">
@@ -199,6 +203,7 @@
     </div>
     <t-dialog v-if="pending.length" :visible="true" :header="actionLabel" :close-on-overlay-click="false"
       :close-btn="!saving" :close-on-esc-key="!saving" :footer="false" @close="cancel">
+      <strong v-if="targetLabel">{{ targetLabel }}</strong>
       <t-alert v-if="action==='purge' || action==='trash'" :theme="action==='purge'?'error':'warning'" :message="w(action==='purge'?'erase':'keep')" />
       <p>{{ t('documentLibrary.bin.summary',{ count: pending.length, n:pending.reduce((sum,d)=>sum+d.current_version,0) }) }}</p>
       <ol><li v-for="d in pending" :key="d.id">{{ d.title }}</li></ol>
@@ -220,7 +225,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { downloadDocumentVersion, manageLibrary, type LibraryDocument as Doc, type LibraryAction } from '@/api/document-library'
+import type { createLibraryAPI, LibraryDocument as Doc, LibraryAction } from '@/api/document-library'
 import { formatFileSize } from '@/utils/files'
 import { csv, extension, folderTree } from '../documentWorkspace'
 import DocumentRouting from './DocumentRouting.vue'
@@ -229,13 +234,16 @@ import type { RoutingSettings } from '@/api/document-library'
 import DocumentFileIcon from './DocumentFileIcon.vue'
 
 const props = defineProps<{
+  api: ReturnType<typeof createLibraryAPI>; targetLabel: string; canDownload: boolean
   pendingCount: number
   routing?: RoutingSettings; admin: boolean; docs: Doc[]; trash: Doc[]; loading: boolean; failed: boolean; editable: boolean
   legacy: boolean; canManage: boolean; canPurge: boolean; storageKey: string
 }>()
+const { downloadDocumentVersion, manageLibrary } = props.api
 const emit = defineEmits<{ routed: []; visible: [Doc[]]; refresh: []; pick: []; links: [Doc]; history: [Doc]; read: [Doc] }>()
 const { t } = useI18n()
 const w = (key:string, data:Record<string,string|number>={}) => t('documentLibrary.desk.' + key, data)
+const unlinkedLabel = computed(() => props.targetLabel ? t('documentLibrary.sharing.noneVisible') : w('unlinked'))
 const r = (key:string) => t('documentLibrary.routing.' + key)
 const routerPanel = ref<InstanceType<typeof DocumentRouting>>()
 const enabled = computed(() => props.editable && !!props.routing?.mode && props.routing.mode !== 'manual')
@@ -253,7 +261,7 @@ const folder = ref('')
 const bin = computed(() => scope.value === 'trash')
 const pool = computed(() => bin.value ? props.trash : props.docs)
 const recoverable = computed(() => props.trash.filter(d=>!d.purging))
-const totalSize = computed(()=>formatFileSize(props.docs.reduce((n,d)=>n+Number(d.file_size),0)))
+const totalSize = computed(() => formatFileSize(props.docs.reduce((n, d) => n + Number(d.file_size || 0), 0)) || '0 B')
 const query = ref('')
 const kb = ref('')
 const kind = ref('')
@@ -287,11 +295,12 @@ const layout = preference('layout','list')
 const starred = preference<string[]>('stars',[])
 const pinned = preference<string[]>('pins',[])
 const recent = preference<string[]>('recent',[])
-const problem = (d:Doc)=>!!d.review_note || d.parse_status==='parse_failed' || Number(d.failed_count)>0
+const syncFailure = (d: Doc) => Number(d.failed_count) > 0 || !!d.needs_sync_retry
+const problem = (d:Doc)=>!!d.review_note || d.parse_status==='parse_failed' || syncFailure(d)
 const activation = (key:string)=>t('documentLibrary.activation.'+key)
 const status = (d:Doc)=> !bin.value && d.effective_version && d.effective_version===d.current_version && !problem(d)
   ? activation('effective')
-  : w(d.purging?'purging':bin.value?'recycled':d.review_note?'reviewHold':d.parse_status==='parse_failed'?'failed':Number(d.failed_count)>0?'syncFailed':d.parse_status==='ready'?'ready':'processing')
+  : w(d.purging?'purging':bin.value?'recycled':d.review_note?'reviewHold':d.parse_status==='parse_failed'?'failed':syncFailure(d)?'syncFailed':d.parse_status==='ready'?'ready':'processing')
 const groups = computed(()=>[
   ['all','folder-open',props.docs.length],
   ['recent','time',props.docs.filter(d=>recent.value.includes(d.id)).length],
@@ -316,7 +325,7 @@ const kbOptions = computed(() => {
     })
   }
   return [
-    {value:'',label:w('allBases')}, {value:'unlinked',label:w('unlinked')},
+    {value:'',label:w('allBases')}, {value:'unlinked',label:unlinkedLabel.value},
     ...Array.from(names, ([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label)),
   ]
 })
@@ -420,6 +429,7 @@ function exportRows(){
 }
 function batchDownload(){void download(checked.value)}
 async function download(rows:Doc[]){
+  if (!props.canDownload) return
   if(zipping.value || !rows.length) return
   if(rows.length>1 && rows.reduce((n,d)=>n+Number(d.file_size),0)>250*1024*1024) return MessagePlugin.warning(w('tooLarge'))
   zipping.value=true
@@ -488,7 +498,7 @@ async function apply(){
   display:flex; flex-direction:column; height:100%; font-size:13px;
 }
 .top,.brand,.heading,.tools,.quick,.identity,.meta,.selection,.ops,footer,.switch,button {display:flex;align-items:center;gap:10px}
-.top {padding:22px 28px 20px; flex-wrap:wrap; border-bottom:1px solid var(--line)}
+.top {padding:18px 28px 10px; flex-wrap:wrap}
 .brand {gap:13px; margin-right:auto}
 h1,h2,h3 {margin:0;line-height:1.45;font-weight:630}
 h1 {font-size:21px} h2 {font-size:17px; overflow-wrap:anywhere} h3 {font-size:15px}

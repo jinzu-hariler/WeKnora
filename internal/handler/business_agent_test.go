@@ -1,14 +1,14 @@
 package handler
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
-	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"testing"
 )
 
 func TestBusinessLifecycle(t *testing.T) {
@@ -21,48 +21,41 @@ func TestBusinessLifecycle(t *testing.T) {
 		t.Cleanup(finish)
 		return ctx
 	}
-	m := start(1, "media")
+	route := start(1, "routing")
 	f := start(1, "fact")
-	other := start(2, "media")
-	require.NoError(t, setBusiness(db, 1, []string{"media"}, "paused"))
-	require.NoError(t, m.Err())
-	_, _, ok := beginBusiness(context.Background(), db.Session(&gorm.Session{NewDB: true}), 1, "media")
+	other := start(2, "routing")
+	require.NoError(t, setBusiness(db, 1, []string{"routing"}, "paused"))
+	require.NoError(t, route.Err())
+	_, _, ok := beginBusiness(context.Background(), db.Session(&gorm.Session{NewDB: true}), 1, "routing")
 	require.False(t, ok)
 	require.NoError(t, setBusiness(db, 1, businessNames, "stopped"))
-	require.ErrorIs(t, m.Err(), context.Canceled)
+	require.ErrorIs(t, route.Err(), context.Canceled)
 	require.ErrorIs(t, f.Err(), context.Canceled)
 	require.NoError(t, other.Err())
-	require.NoError(t, setBusiness(db, 1, []string{"media"}, "running"))
-	start(1, "media")
-	_, _, ok = beginBusiness(context.Background(), db, 1, "routing")
+	require.NoError(t, setBusiness(db, 1, []string{"routing"}, "running"))
+	start(1, "routing")
+	_, _, ok = beginBusiness(context.Background(), db, 1, "fact")
 	require.False(t, ok)
 }
-func TestMediaPublisherZip(t *testing.T) {
-	var data map[string]any
-	require.NoError(t, json.Unmarshal([]byte(`{"media":[{"media_name":"The A"},{"media_name":"B"}],"placements":[{"media_name":"The A","placement_name":"banner"},{"media_name":"B","placement_name":"banner"}],"prices":[{"media_name":"B","placement_name":"banner","list_price":"40"}]}`), &data))
-	d := mediaDeliveries(data, []map[string]any{{"id": "1234", "media": "A"}})
-	require.Len(t, d, 2)
-	for _, v := range d {
-		rows := v["media_placement_info"].([]map[string]any)
-		require.Len(t, rows, 1)
-		require.Len(t, rows[0], 37)
-		require.Equal(t, v["media_info"].(map[string]any)["media"], rows[0]["media_name"])
-		if rows[0]["media_name"] == "A" {
-			require.Equal(t, "1234", rows[0]["media_id"])
-			require.Nil(t, rows[0]["rate_card"])
-		} else {
-			require.Equal(t, 40.0, rows[0]["rate_card"])
-		}
-	}
-	var buf bytes.Buffer
-	source := mediaSource{Deliveries: d, Manifest: []byte("{}")}
-	source.FileName = "sample.pdf"
-	require.NoError(t, writeMediaZip(zip.NewWriter(&buf), source, []byte("test")))
-	z, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+func TestBusinessRetiredAgent(t *testing.T) {
+	require.ElementsMatch(t, []string{"routing", "fact"}, businessNames)
+	_, _, admitted := beginBusiness(context.Background(), nil, 7, "media")
+	require.False(t, admitted)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.Len(t, z.File, 4)
-	for _, path := range []string{"original/sample.pdf", "media/001.json", "media/002.json", "manifest.json"} {
-		_, err = z.Open(path)
-		require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&businessAgentControl{}))
+	require.NoError(t, db.Create(&businessAgentControl{TenantID: 7, Agent: "media", State: "stopped"}).Error)
+	r := documentHandlerRouter()
+	r.PUT("/business-agents", (&DocumentLibraryHandler{db: db}).BusinessAgents)
+	for _, state := range []string{"running", "release_held"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("PUT", "/business-agents", strings.NewReader(`{"agent":"media","state":"`+state+`"}`)))
+		require.Equal(t, 400, w.Code)
 	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("PUT", "/business-agents", strings.NewReader(`{"agent":"all","state":"running"}`)))
+	require.Equal(t, 200, w.Code)
+	var retired businessAgentControl
+	require.NoError(t, db.Where("tenant_id=? AND agent=?", 7, "media").Take(&retired).Error)
+	require.Equal(t, "stopped", retired.State)
 }

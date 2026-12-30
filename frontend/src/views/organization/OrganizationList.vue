@@ -127,12 +127,18 @@
 
             <!-- 卡片内容 -->
             <div class="card-content">
-              <div class="card-description" :class="{ 'is-empty': !org.description }" :title="org.description || $t('organization.noDescription')">
-                  {{ org.description || $t('organization.noDescription') }}
+              <div v-if="org.description" class="card-description" :title="org.description">
+                {{ org.description }}
               </div>
+              <button class="library-shortcut" type="button" @click.stop="openLibraries(org)"
+                :title="$t('documentLibrary.sharing.openLibrary')">
+                <t-icon name="file" size="14px" />
+                {{ $t('documentLibrary.title') }}
+                <span v-if="librariesByOrg.get(org.id)?.length">{{ librariesByOrg.get(org.id)?.length }}</span>
+                <t-icon name="chevron-right" size="13px" />
+              </button>
             </div>
 
-            <!-- 数量常显，与知识库和智能体共用底部图标样式。 -->
             <div class="card-bottom">
               <div class="bottom-left">
                 <div class="feature-badges">
@@ -191,7 +197,9 @@
 
     <!-- Organization Settings Modal (用于创建和编辑组织) -->
     <OrganizationSettingsModal :visible="showSettingsModal" :org-id="settingsOrgId" :mode="settingsMode"
-      @update:visible="showSettingsModal = $event" />
+      :open-libraries="startWithLibraries" :libraries="librariesByOrg.get(settingsOrgId) ?? []"
+      :libraries-loading="librariesLoading" :libraries-failed="librariesFailed"
+      @load-libraries="loadLibraries" @open-library="goToLibrary" @update:visible="showSettingsModal = $event" />
 
     <!-- 加入组织 / 邀请预览弹框（菜单与邀请链接共用同一弹框） -->
     <Teleport to="body">
@@ -436,6 +444,8 @@ import ResourceIcon from '@/components/icons/ResourceIcon.vue'
 import { useConfirmDelete } from '@/components/settings/useConfirmDelete'
 import { useOrganizationStore } from '@/stores/organization'
 import { useAuthStore } from '@/stores/auth'
+import { getLibraryAccess, type LibraryAccess } from '@/api/document-library'
+import { organizationLibraries } from '../knowledge/documentLibrarySharing'
 import type { Organization, OrganizationPreview, SearchableOrganizationItem } from '@/api/organization'
 import { previewOrganization, submitJoinRequest } from '@/api/organization'
 import { useI18n } from 'vue-i18n'
@@ -681,6 +691,51 @@ const keyword = ref('')
 // Computed
 const loading = computed(() => orgStore.loading)
 const organizations = computed<OrgWithUI[]>(() => orgStore.organizations)
+const libraryAccess = ref<LibraryAccess>()
+const librariesLoading = ref(false)
+const librariesFailed = ref(false)
+const startWithLibraries = ref(false)
+const librariesByOrg = computed(() => {
+  const access = libraryAccess.value
+  const own = authStore.currentTenantName || t('listSpaceSidebar.workspace')
+  return new Map(organizations.value.map(org =>
+    [org.id, access ? organizationLibraries(access, org.id, own) : []] as const))
+})
+let accessRequest = 0
+async function loadLibraries() {
+  const request = ++accessRequest
+  librariesLoading.value = true
+  librariesFailed.value = false
+  try {
+    const { data } = await getLibraryAccess()
+    if (request === accessRequest) libraryAccess.value = data
+  } catch {
+    if (request !== accessRequest) return
+    libraryAccess.value = undefined
+    librariesFailed.value = true
+  } finally {
+    if (request === accessRequest) librariesLoading.value = false
+  }
+}
+watch([() => authStore.user?.id, () => authStore.effectiveTenantId], () => {
+  libraryAccess.value = undefined
+  void loadLibraries()
+}, { immediate: true, flush: 'sync' })
+watch(showSettingsModal, open => {
+  if (!open) startWithLibraries.value = false
+})
+function goToLibrary(id: string) {
+  void router.push({ name: 'documentLibrary', query: { library: id } })
+}
+function openLibraries(org: OrgWithUI) {
+  const entries = librariesByOrg.value.get(org.id)
+  if (entries?.length === 1 && !librariesLoading.value) {
+    goToLibrary(entries[0].id)
+    return
+  }
+  startWithLibraries.value = true
+  handleCardClick(org)
+}
 
 const createdCount = computed(() => organizations.value.filter(o => o.is_owner).length)
 const joinedCount = computed(() => organizations.value.filter(o => !o.is_owner).length)
@@ -1084,6 +1139,7 @@ async function joinBySearchOrg() {
 // Lifecycle
 onMounted(async () => {
   void orgStore.fetchOrganizations()
+  window.addEventListener('focus', loadLibraries)
   window.addEventListener('openOrganizationDialog', handleOrganizationDialogEvent)
 
   // 检查 URL 中是否有邀请码
@@ -1107,6 +1163,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   cancelSearch()
+  ++accessRequest
+  window.removeEventListener('focus', loadLibraries)
   window.removeEventListener('openOrganizationDialog', handleOrganizationDialogEvent)
   teardownInviteBodyResizeObserver()
 })
@@ -1251,6 +1309,24 @@ watch(keyword, () => { collapsedOrgSections.value = new Set() })
 .org-card {
   .resource-card();
   .resource-card-quiet();
+
+  .card-content { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; justify-content: center; }
+  .library-shortcut {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 26px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 5px;
+    background: var(--td-brand-color-light);
+    color: var(--td-brand-color);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    &:hover { background: var(--td-brand-color-light-hover); }
+    &:focus-visible { outline: 2px solid var(--td-brand-color); }
+  }
 
   .card-title-block { gap: 6px; }
   .card-title { flex: 0 1 auto; }

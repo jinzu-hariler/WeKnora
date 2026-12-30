@@ -38,7 +38,7 @@ func (cfg routingSettings) defaults() routingSettings {
 }
 
 func routingAdmin(c *gin.Context) bool {
-	return libraryEditor(c) && types.CallerFromContext(c.Request.Context()).Role.HasPermission(types.TenantRoleAdmin)
+	return sharedLibrary(c) == nil && libraryEditor(c) && types.CallerFromContext(c.Request.Context()).Role.HasPermission(types.TenantRoleAdmin)
 }
 
 func (h *DocumentLibraryHandler) routingSettings(c *gin.Context) routingSettings {
@@ -137,17 +137,18 @@ func (h *DocumentLibraryHandler) SetRouting(c *gin.Context) {
 }
 
 type RoutingRun struct {
-	DueAt      int64  `json:"-" gorm:"default:-1"`
-	Actor      string `json:"-"`
-	AutoLink   bool   `json:"-"`
-	ID         string `json:"id" gorm:"primaryKey"`
-	TenantID   uint64 `json:"-"`
-	DocumentID string `json:"document_id"`
-	Version    int    `json:"version"`
-	Kind       string `json:"kind"`
-	Model      string `json:"model"`
-	Started    int64  `json:"started"`
-	Result     string `json:"-"`
+	DueAt          int64  `json:"-" gorm:"default:-1"`
+	CallerTenantID uint64 `json:"-"`
+	Actor          string `json:"-"`
+	AutoLink       bool   `json:"-"`
+	ID             string `json:"id" gorm:"primaryKey"`
+	TenantID       uint64 `json:"-"`
+	DocumentID     string `json:"document_id"`
+	Version        int    `json:"version"`
+	Kind           string `json:"kind"`
+	Model          string `json:"model"`
+	Started        int64  `json:"started"`
+	Result         string `json:"-"`
 }
 
 func (RoutingRun) TableName() string { return "document_library_route_runs" }

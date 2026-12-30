@@ -5,6 +5,7 @@ import i18n from '@/i18n'
 import { getApiBaseUrl } from './api-base';
 import { isSkillBundleUploadUrl } from './uploadLimit';
 import { isTimeoutError, uploadTimeoutMs } from './requestTimeouts';
+import { isLibraryWorkspaceRequest, libraryCallerId, type TabWorkspace } from './libraryWorkspace';
 import {
   forceReloginRedirect,
   isEmbedPage,
@@ -69,6 +70,14 @@ export function getCurrentLanguage(): string {
 }
 
 
+// Inject the reactive store after Pinia starts to keep the request layer
+// independent of the auth store's own API imports.
+class LibraryWorkspaceChanged extends Error {}
+let libraryWorkspace: TabWorkspace | undefined;
+export function setLibraryWorkspace(tab: TabWorkspace) {
+  libraryWorkspace = tab;
+}
+
 instance.interceptors.request.use(
   (config) => {
     const existingAuth = config.headers?.Authorization ?? config.headers?.authorization;
@@ -96,7 +105,11 @@ instance.interceptors.request.use(
     // 后端 IsTenantAccessible 已经允许 header 指向 home 空间（自家），
     // 所以无脑附不会引入新风险。
     if (!isEmbedAuth && !isEmbedPath) {
-      const selectedTenantId = localStorage.getItem('weknora_selected_tenant_id');
+      let selectedTenantId = localStorage.getItem('weknora_selected_tenant_id');
+      if (libraryWorkspace && isLibraryWorkspaceRequest(config.url, config.method)) {
+        selectedTenantId = libraryCallerId(libraryWorkspace, localStorage.getItem('weknora_user'), config.headers['X-Tenant-ID']);
+        if (!selectedTenantId) throw new LibraryWorkspaceChanged(t('error.pleaseRelogin'));
+      }
       if (selectedTenantId) {
         config.headers["X-Tenant-ID"] = selectedTenantId;
       }
@@ -135,6 +148,8 @@ instance.interceptors.response.use(
   async (error: any) => {
     const originalRequest = error.config;
     
+    if (error instanceof LibraryWorkspaceChanged) return Promise.reject(error);
+
     if (!error.response) {
       // A timeout and an unreachable server both arrive without a response, but
       // telling someone whose upload timed out to "check your connection" sends

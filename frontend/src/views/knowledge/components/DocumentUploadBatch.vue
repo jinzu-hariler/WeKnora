@@ -49,7 +49,8 @@ import type { DocumentUpload } from '@/stores/documentUploadQueue'
 
 const emit = defineEmits<{ review: [item: DocumentUpload]; skip: [item: DocumentUpload] }>()
 const { t } = useI18n()
-const queue = useDocumentUploads()
+const props = defineProps<{ source?: string }>()
+const queue = useDocumentUploads(props.source)
 const filter = ref<'all' | 'review' | 'failed'>('all')
 const collapsed = ref(false)
 const saved = computed(() => queue.items.filter(row => row.phase === 'saved' || (row.phase === 'review' && row.pendingId)).length)

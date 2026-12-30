@@ -266,6 +266,10 @@ func TestSanitizeQueryRedactsTerminalTicket(t *testing.T) {
 
 func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 	for _, p := range []string{
+		"/api/v1/document-library",
+		"/api/v1/document-library/shares",
+		"/api/v1/document-library/d/versions",
+		"/api/v1/knowledgebase/k/wiki/fact-review",
 		"/api/v1/agent/secure-forms/p1",
 		"/api/v1/me/credential-vault",
 		"/api/v1/me/credential-vault/abc",

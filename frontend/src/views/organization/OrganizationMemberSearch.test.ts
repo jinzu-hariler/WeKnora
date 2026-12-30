@@ -58,7 +58,10 @@ async function setup(t: TestContext) {
         requests.push({ orgId, query, limit, resolve, reject })
       }),
     },
-  }, { visible: true, orgId: 'org-a', mode: 'edit' })
+  }, {
+    visible: true, orgId: 'org-a', mode: 'edit',
+    libraries: [], openLibraries: false, librariesLoading: false, librariesFailed: false,
+  })
   vm.addMemberPopupVisible = true
   await flush()
 
@@ -84,6 +87,27 @@ async function setup(t: TestContext) {
   const ids = () => Array.from(vm.tenantSearchResults, (item: TenantInviteCandidate) => item.tenant_id)
   return { vm, close, requests, input, search, complete, setProps, ids, invite, fetchMembers, messages }
 }
+
+test('a space shortcut opens its libraries alongside the other shared resources', async t => {
+  const { vm, setProps } = await setup(t)
+  await setProps({ visible: false })
+  await setProps({ visible: true, openLibraries: true, libraries: [{ id: '10', name: 'Main', role: 'editor' }] })
+  assert.equal(vm.currentSection, 'sharedLibraries')
+  const group = vm.navGroups.find((g: { key: string }) => g.key === 'resources')
+  assert.deepEqual(Array.from(group.items, (i: { key: string }) => i.key), ['sharedKb', 'sharedLibraries', 'sharedAgents'])
+  assert.equal(group.items[1].badge, 1)
+  await setProps({ visible: false })
+  await setProps({ visible: true, openLibraries: false })
+  assert.equal(vm.currentSection, 'basic')
+})
+
+test('a new space never displays a library before it has a membership', async t => {
+  const { vm, setProps } = await setup(t)
+  await setProps({ visible: false })
+  await setProps({ visible: true, openLibraries: true, mode: 'create', orgId: '' })
+  assert.equal(vm.currentSection, 'basic')
+  assert.equal(vm.navItems.some((item: { key: string }) => item.key === 'sharedLibraries'), false)
+})
 
 test('valid workspace IDs are trimmed and searched after 300 ms of quiet input', async t => {
   const f = await setup(t)

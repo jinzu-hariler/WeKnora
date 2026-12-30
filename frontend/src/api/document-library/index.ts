@@ -1,4 +1,5 @@
-import { get, getDown, post, postUpload, put } from '@/utils/request'
+import * as request from '@/utils/request'
+import { get, post, put } from '@/utils/request'
 
 export interface RoutingSettings {
   model_id?: string
@@ -40,6 +41,7 @@ export interface LibraryDocument {
   link_count?: number
   link_names?: string[]
   failed_count?: number
+  needs_sync_retry?: boolean
   synced_count?: number
   tags: string | string[]
   file_name: string
@@ -98,15 +100,6 @@ export interface LibraryLink {
   last_error?: string
 }
 
-export async function listDocumentLibrary(query = '', trash = false, offset = 0) {
-  const params = new URLSearchParams()
-  if (trash) params.set('view', 'trash')
-  if (offset) params.set('offset', String(offset))
-  if (query.trim()) params.set('query', query.trim())
-  const suffix = params.toString()
-  return get<{ success: boolean; data: LibraryDocument[]; routing?: RoutingSettings; workspace?: boolean; direct_activation?: boolean; can_purge?: boolean; can_manage?: boolean; has_more?: boolean }>(`/api/v1/document-library${suffix ? `?${suffix}` : ''}`)
-}
-
 export interface PendingComparison {
   status?: 'matched' | 'unmatched' | 'parse_failed'
   data: LibraryCandidate[]
@@ -124,99 +117,12 @@ export interface PendingOriginal {
 
 const pendingPath = '/api/v1/document-library/pending'
 
-export function listPendingOriginals() {
-  return get<{ data: PendingOriginal[] }>(pendingPath)
-}
-
-export async function stageOriginal(file: File, signal: AbortSignal): Promise<PendingOriginal> {
-  const form = new FormData()
-  form.append('file', file)
-  if (file.webkitRelativePath) form.append('folder', file.webkitRelativePath.split('/').slice(0, -1).join('/'))
-  return (await postUpload(pendingPath, form, undefined, { signal })).data
-}
-
-export function downloadPendingOriginal(id: string) {
-  return getDown(pendingPath + '/' + id + '/download')
-}
-
-export function checkOriginal(id: string, refresh = false) {
-  return post<PendingComparison & {preview?: string; truncated?: boolean}>(
-    pendingPath + '/' + id + '/check' + (refresh ? '?refresh=true' : ''), {}, { timeout: 180000 })
-}
-
-export function confirmOriginal(id: string, hash?: string, target?: LibraryCandidate) {
-  const form = new FormData()
-  form.append('action', target ? 'version' : 'new')
-  if (target) {
-    form.append('document_id', target.document_id)
-    form.append('base_version', String(target.version))
-  }
-  if (hash) form.append('confirm_content', hash)
-  return postUpload(pendingPath + '/' + id + '/confirm', form, undefined, { timeout: 180000 })
-}
-
-export function skipOriginal(id: string) {
-  return post(pendingPath + '/' + id + '/skip')
-}
-
-export async function findDocumentCandidates(file: File, signal?: AbortSignal) {
-  const form = new FormData()
-  form.append('file', file)
-  form.append('include_preview', 'true')
-  return postUpload('/api/v1/document-library/candidates', form, undefined, { signal })
-}
-
-export async function findPossibleConflicts(file: File) {
-  const form = new FormData()
-  form.append('file', file)
-  return postUpload('/api/v1/document-library/conflicts', form)
-}
-
-export async function uploadLibraryDocument(file: File, options: {
-  documentId?: string
-  baseVersion?: number
-  confirmContent?: string
-  title?: string
-  signal?: AbortSignal
-  onProgress?: (ratio: number) => void
-} = {}) {
-  const form = new FormData()
-  form.append('file', file)
-  if (!options.documentId && file.webkitRelativePath) form.append('folder', file.webkitRelativePath.split('/').slice(0, -1).join('/'))
-  if (options.documentId) form.append('document_id', options.documentId)
-  if (options.baseVersion) form.append('base_version', String(options.baseVersion))
-  if (options.confirmContent) form.append('confirm_content', options.confirmContent)
-  if (options.title) form.append('title', options.title)
-  return postUpload(options.documentId
-    ? `/api/v1/document-library/${options.documentId}/versions`
-    : '/api/v1/document-library', form, event => {
-      options.onProgress?.(event.progress ?? (event.total ? event.loaded / event.total : 0))
-    }, { signal: options.signal })
-}
-
-export async function listDocumentVersions(documentId: string) {
-  return get<{ success: boolean; data: LibraryVersion[]; effective_version?: number; current_version?: number }>(`/api/v1/document-library/${documentId}/versions`)
-}
-
-export function retryLibrarySync(id: string, version: number) {
-  return post<{ data: { sync_failed: boolean } }>(
-    `/api/v1/document-library/${id}/versions/${version}/retry-sync`, {}, { timeout: 180000 })
-}
-
-export async function restoreDocumentVersion(documentId: string, version: number) {
-  return post<{ success: boolean; data: LibraryVersion; sync_failed?: boolean }>(`/api/v1/document-library/${documentId}/versions/${version}/restore`)
-}
-
 export function updateBusinessMetadata(doc: LibraryDocument, fields: Record<string, string>) {
   return put(`/api/v1/document-library/${doc.id}/business-metadata`, { revision: doc.revision, fields })
 }
 
 export async function updateDocumentTags(documentId: string, tags: string[]) {
   return put<{ success: boolean; data: { tags: string[] } }>(`/api/v1/document-library/${documentId}/tags`, { tags })
-}
-
-export async function listDocumentLinks(documentId: string) {
-  return get<{ success: boolean; data: LibraryLink[] }>(`/api/v1/document-library/${documentId}/links`)
 }
 
 type RouteChoice = { id: string; name: string }
@@ -241,30 +147,184 @@ export function updateRouting(config: RoutingSettings) {
   return put('/api/v1/document-library/routing', config)
 }
 
-export function reparseDocument(id: string, version: number) {
-  return post(`/api/v1/document-library/${id}/versions/${version}/reparse`, {}, { timeout: 300000 })
-}
-
 export function classifyDocument(doc: LibraryDocument, dismiss?: string, test = false, retry = false) {
   return post<{ data?: { skipped?: boolean } }>(`/api/v1/document-library/${doc.id}/classify`, {version: doc.current_version, dismiss, test, retry})
 }
 
-export async function addDocumentLink(documentId: string, knowledgeBaseId: string, expectedVersion?: number, recommendation?: string) {
-  return post<{ success: boolean; data: LibraryLink }>(`/api/v1/document-library/${documentId}/links`, {
-    knowledge_base_id: knowledgeBaseId, expected_version: expectedVersion, recommendation,
-  })
-}
-
-export async function downloadDocumentVersion(documentId: string, version: number) {
-  return getDown(`/api/v1/document-library/${documentId}/versions/${version}/download`)
-}
-
 export type LibraryAction = 'move' | 'trash' | 'restore' | 'purge'
-export function manageLibrary(action: LibraryAction, docs: LibraryDocument[], folder: string, confirmation: string) {
-  const items = docs.map(({ id, revision, current_version }) => ({ id, revision, version: current_version }))
-  return post('/api/v1/document-library/manage', { action, items, folder, confirmation }, { timeout: 180000 })
+
+export type SharedRole = 'viewer' | 'editor' | 'admin'
+export interface SharedLibrary {
+  id: string
+  name: string
+  role: SharedRole
+  paths: Array<{ organization_id: string; organization: string; role: SharedRole }>
+}
+interface SharedTarget { id: string; name: string; writable: boolean }
+export interface LibraryAccess {
+  sources: SharedLibrary[]
+  can_share: boolean
+  organizations: Array<{ id: string; name: string; bound: boolean }>
 }
 
-export function libraryVersionText(documentId: string, version: number) {
-  return get<{ data: string; truncated: boolean }>(`/api/v1/document-library/${documentId}/versions/${version}/text`)
+export function getLibraryAccess() {
+  return get<{ data: LibraryAccess }>('/api/v1/document-library/shares')
 }
+
+export function bindLibrary(organization_id: string, enabled: boolean) {
+  return put('/api/v1/document-library/shares', { organization_id, enabled, confirmation: 'WHOLE_LIBRARY' })
+}
+
+// Capture the destination once. Later steps in a multi-file upload, download
+// or approval must never read a different target from a global selection.
+export function createLibraryAPI(source = '', onForbidden?: () => void) {
+  const scope = (url: string) => source
+    ? url + (url.includes('?') ? '&' : '?') + 'library_id=' + encodeURIComponent(source)
+    : url
+  function checked<T>(result: Promise<T>) {
+    return result.catch(error => {
+      if (source && error?.status === 403) onForbidden?.()
+      throw error
+    })
+  }
+  const get = <T = any>(url: string) => checked(request.get<T>(scope(url)))
+  const getDown = (url: string) => checked(request.getDown(scope(url)))
+  const post = <T = any>(url: string, data = {}, config?: unknown) => checked(request.post<T>(scope(url), data, config))
+  const postUpload: typeof request.postUpload = (url, data, progress, config) =>
+    checked(request.postUpload(scope(url), data, progress, config))
+
+  async function listDocumentLibrary(query = '', trash = false, offset = 0) {
+    const params = new URLSearchParams()
+    if (trash) params.set('view', 'trash')
+    if (offset) params.set('offset', String(offset))
+    if (query.trim()) params.set('query', query.trim())
+    const suffix = params.toString()
+    return get<{ success: boolean; data: LibraryDocument[]; routing?: RoutingSettings; workspace?: boolean; direct_activation?: boolean; can_purge?: boolean; can_manage?: boolean; can_approve?: boolean; shared_targets?: Record<string, SharedTarget>; has_more?: boolean }>(`/api/v1/document-library${suffix ? `?${suffix}` : ''}`)
+  }
+
+  function listPendingOriginals() {
+    return get<{ data: PendingOriginal[] }>(pendingPath)
+  }
+
+  async function stageOriginal(file: File, signal: AbortSignal): Promise<PendingOriginal> {
+    const form = new FormData()
+    form.append('file', file)
+    if (file.webkitRelativePath) form.append('folder', file.webkitRelativePath.split('/').slice(0, -1).join('/'))
+    return (await postUpload(pendingPath, form, undefined, { signal })).data
+  }
+
+  function downloadPendingOriginal(id: string) {
+    return getDown(pendingPath + '/' + id + '/download')
+  }
+
+  function checkOriginal(id: string, refresh = false) {
+    return post<PendingComparison & {preview?: string; truncated?: boolean}>(
+      pendingPath + '/' + id + '/check' + (refresh ? '?refresh=true' : ''), {}, { timeout: 180000 })
+  }
+
+  function confirmOriginal(id: string, hash?: string, target?: LibraryCandidate) {
+    const form = new FormData()
+    form.append('action', target ? 'version' : 'new')
+    if (target) {
+      form.append('document_id', target.document_id)
+      form.append('base_version', String(target.version))
+    }
+    if (hash) form.append('confirm_content', hash)
+    return postUpload(pendingPath + '/' + id + '/confirm', form, undefined, { timeout: 180000 })
+  }
+
+  function skipOriginal(id: string) {
+    return post(pendingPath + '/' + id + '/skip')
+  }
+
+  async function findDocumentCandidates(file: File, signal?: AbortSignal) {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('include_preview', 'true')
+    return postUpload('/api/v1/document-library/candidates', form, undefined, { signal })
+  }
+
+  async function findPossibleConflicts(file: File) {
+    const form = new FormData()
+    form.append('file', file)
+    return postUpload('/api/v1/document-library/conflicts', form)
+  }
+
+  async function uploadLibraryDocument(file: File, options: {
+    documentId?: string
+    baseVersion?: number
+    confirmContent?: string
+    title?: string
+    signal?: AbortSignal
+    onProgress?: (ratio: number) => void
+  } = {}) {
+    const form = new FormData()
+    form.append('file', file)
+    if (!options.documentId && file.webkitRelativePath) form.append('folder', file.webkitRelativePath.split('/').slice(0, -1).join('/'))
+    if (options.documentId) form.append('document_id', options.documentId)
+    if (options.baseVersion) form.append('base_version', String(options.baseVersion))
+    if (options.confirmContent) form.append('confirm_content', options.confirmContent)
+    if (options.title) form.append('title', options.title)
+    return postUpload(options.documentId
+      ? `/api/v1/document-library/${options.documentId}/versions`
+      : '/api/v1/document-library', form, event => {
+        options.onProgress?.(event.progress ?? (event.total ? event.loaded / event.total : 0))
+      }, { signal: options.signal })
+  }
+
+  async function listDocumentVersions(documentId: string) {
+    return get<{ success: boolean; data: LibraryVersion[]; effective_version?: number; current_version?: number }>(`/api/v1/document-library/${documentId}/versions`)
+  }
+
+  function retryLibrarySync(id: string, version: number) {
+    return post<{ data: { sync_failed: boolean } }>(
+      `/api/v1/document-library/${id}/versions/${version}/retry-sync`, {}, { timeout: 180000 })
+  }
+
+  async function restoreDocumentVersion(documentId: string, version: number, baseVersion?: number, approve = false) {
+    return post<{ success: boolean; data: LibraryVersion; sync_failed?: boolean }>(`/api/v1/document-library/${documentId}/versions/${version}/${approve ? 'approve' : 'restore'}${baseVersion ? `?base_version=${baseVersion}` : ''}`)
+  }
+
+  async function listDocumentLinks(documentId: string) {
+    return get<{ success: boolean; data: LibraryLink[] }>(`/api/v1/document-library/${documentId}/links`)
+  }
+
+  function reparseDocument(id: string, version: number) {
+    return post(`/api/v1/document-library/${id}/versions/${version}/reparse`, {}, { timeout: 300000 })
+  }
+
+  async function addDocumentLink(documentId: string, knowledgeBaseId: string, expectedVersion?: number, recommendation?: string) {
+    return post<{ success: boolean; data: LibraryLink }>(`/api/v1/document-library/${documentId}/links`, {
+      knowledge_base_id: knowledgeBaseId, expected_version: expectedVersion, recommendation,
+    })
+  }
+
+  async function downloadDocumentVersion(documentId: string, version: number) {
+    return getDown(`/api/v1/document-library/${documentId}/versions/${version}/download`)
+  }
+
+  function manageLibrary(action: LibraryAction, docs: LibraryDocument[], folder: string, confirmation: string) {
+    const items = docs.map(({ id, revision, current_version }) => ({ id, revision, version: current_version }))
+    return post('/api/v1/document-library/manage', { action, items, folder, confirmation }, { timeout: 180000 })
+  }
+
+  function libraryVersionText(documentId: string, version: number) {
+    return get<{ data: string; truncated: boolean }>(`/api/v1/document-library/${documentId}/versions/${version}/text`)
+  }
+
+  return {
+    listDocumentLibrary, listPendingOriginals, stageOriginal, downloadPendingOriginal,
+    checkOriginal, confirmOriginal, skipOriginal, findDocumentCandidates,
+    findPossibleConflicts, uploadLibraryDocument, listDocumentVersions, retryLibrarySync,
+    restoreDocumentVersion, listDocumentLinks, reparseDocument, addDocumentLink,
+    downloadDocumentVersion, manageLibrary, libraryVersionText,
+  }
+}
+
+export const {
+  listDocumentLibrary, listPendingOriginals, stageOriginal, downloadPendingOriginal,
+  checkOriginal, confirmOriginal, skipOriginal, findDocumentCandidates,
+  findPossibleConflicts, uploadLibraryDocument, listDocumentVersions, retryLibrarySync,
+  restoreDocumentVersion, listDocumentLinks, reparseDocument, addDocumentLink,
+  downloadDocumentVersion, manageLibrary, libraryVersionText,
+} = createLibraryAPI()

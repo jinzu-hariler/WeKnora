@@ -18,6 +18,9 @@ func libraryEditor(c *gin.Context) bool {
 	ctx := c.Request.Context()
 	caller := types.CallerFromContext(ctx)
 	_, machine := types.TenantAPIKeyScopeFromContext(ctx)
+	if g := sharedLibrary(c); g != nil {
+		return !machine && !types.IsAutomationRead(ctx) && caller.UserID != "" && caller.Role.HasPermission(types.TenantRoleContributor) && g.Role.HasPermission(types.OrgRoleEditor)
+	}
 	return !machine && !types.IsAutomationRead(ctx) && caller.UserID != "" && caller.TenantID == documentLibraryTenant(c) && caller.Role.HasPermission(types.TenantRoleContributor)
 }
 
@@ -64,7 +67,13 @@ func (h *DocumentLibraryHandler) ManageLibrary(c *gin.Context) {
 		revisionError(c, 400, "请检查操作与文档列表")
 		return
 	}
-	if req.Action == "purge" && (!canPurge(ctx, tenant) || req.Confirmation != "DELETE") {
+	c.Set("documentLibrary.action", " "+req.Action)
+	targets := make([]libraryTarget, 0, len(req.Items))
+	for _, item := range req.Items {
+		targets = append(targets, libraryTarget{item.ID, item.Version})
+	}
+	c.Set("documentLibrary.targets", targets)
+	if req.Action == "purge" && (sharedLibrary(c) != nil || !canPurge(ctx, tenant) || req.Confirmation != "DELETE") {
 		revisionError(c, 403, "仅管理员确认后可永久删除")
 		return
 	}
@@ -79,6 +88,9 @@ func (h *DocumentLibraryHandler) ManageLibrary(c *gin.Context) {
 	}
 	db := h.db.WithContext(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := recheckLibrary(c, tx, types.OrgRoleEditor); err != nil {
+			return err
+		}
 		var rows []types.DocumentLibraryDocument
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id IN ?", tenant, ids).Order("id").Find(&rows).Error; err != nil {
 			return err
@@ -191,7 +203,12 @@ func (h *DocumentLibraryHandler) purgeLibraryObjects(c *gin.Context, db *gorm.DB
 func (h *DocumentLibraryHandler) LibraryText(c *gin.Context) {
 	tenant := documentLibraryTenant(c)
 	var v types.DocumentLibraryVersion
-	err := h.db.WithContext(c.Request.Context()).Table("document_library_versions AS v").Select("v.*").
+	q := h.db.WithContext(c.Request.Context()).Table("document_library_versions AS v").Select("v.*").
+		Where("d.purging=?", false)
+	if libraryViewer(c) {
+		q = q.Where("(v.effective_at IS NOT NULL OR v.version=d.effective_version) AND v.version<=d.effective_version AND v.parse_status='ready' AND v.approval_status<>'review'")
+	}
+	err := q.
 		Joins("JOIN document_library_documents d ON d.id=v.document_id AND d.tenant_id=v.tenant_id").
 		Where("v.tenant_id=? AND v.document_id=? AND v.version=? AND d.recycled_at IS NULL", tenant, c.Param("id"), c.Param("version")).Take(&v).Error
 	if err != nil || v.SearchTextPath == "" {

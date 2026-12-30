@@ -653,6 +653,28 @@
         </div>
       </div>
 
+      <!-- 共享文档库 -->
+      <div v-if="currentSection === 'sharedLibraries'" class="section">
+        <div class="section-header">
+          <h2>{{ $t('documentLibrary.title') }}</h2>
+        </div>
+        <t-loading v-if="librariesLoading" />
+        <div v-else-if="librariesFailed" class="empty-state">
+          <p>{{ $t('documentLibrary.sharing.failed') }}</p>
+          <t-button variant="outline" @click="emit('loadLibraries')">{{ $t('common.retry') }}</t-button>
+        </div>
+        <p v-else-if="!libraries.length" class="section-description">{{ $t('documentLibrary.sharing.noSharedHere') }}</p>
+        <button v-for="library in libraries" v-else :key="library.id" class="library-row" type="button"
+          @click="modalShell.requestClose(() => emit('openLibrary', library.id))">
+          <t-icon name="folder-open" size="22px" />
+          <span class="library-name">{{ library.name }}<small v-if="library.role"> #{{ library.id }}</small></span>
+          <t-tag theme="primary" variant="light" size="small">
+            {{ library.role ? $t('documentLibrary.sharing.' + library.role) : $t('documentLibrary.sharing.mine') }}
+          </t-tag>
+          <span class="library-open">{{ $t('documentLibrary.sharing.openLibrary') }} <t-icon name="chevron-right" /></span>
+        </button>
+      </div>
+
       <!-- 共享智能体 -->
       <div v-show="currentSection === 'sharedAgents'" class="section">
         <div class="section-header">
@@ -752,6 +774,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
+import type { OrganizationLibrary } from '../knowledge/documentLibrarySharing'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useModalShell } from '@/composables/useModalShell'
 import SettingsModalShell from '@/components/SettingsModalShell.vue'
@@ -784,6 +807,10 @@ const orgStore = useOrganizationStore()
 interface Props {
   visible: boolean
   orgId?: string
+  openLibraries: boolean
+  libraries: OrganizationLibrary[]
+  librariesLoading: boolean
+  librariesFailed: boolean
   mode?: 'view' | 'edit' | 'create'
 }
 
@@ -794,6 +821,8 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
   (e: 'saved'): void
+  (e: 'loadLibraries'): void
+  (e: 'openLibrary', id: string): void
 }>()
 
 // State
@@ -931,7 +960,7 @@ const navItems = computed(() => {
   if (isCreateMode.value) {
     items.push({ key: 'permissions', icon: 'user-safety', label: t('organization.editor.navPermissions') })
   }
-  // 只有在编辑已有组织时才显示成员管理、加入申请（仅管理员）、共享知识库
+  // 只有在编辑已有组织时才显示成员管理、加入申请（仅管理员）和共享资源
   if (props.orgId && !isCreateMode.value) {
     items.push({ key: 'members', icon: 'user', label: t('organization.manageMembers') })
     if (isAdmin.value) {
@@ -950,6 +979,14 @@ const navItems = computed(() => {
       icon: 'folder-open',
       label: t('organization.share.sharedKnowledgeBase'),
       badge: sharedKnowledgeBases.value.length
+    })
+    items.push({
+      key: 'sharedLibraries',
+      badgeClass: 'nav-badge-count',
+      showZeroBadge: !props.librariesFailed && !props.librariesLoading,
+      icon: 'file',
+      label: t('documentLibrary.title'),
+      badge: props.libraries.length
     })
     items.push({
       key: 'sharedAgents',
@@ -990,7 +1027,7 @@ const navGroups = computed(() => {
     {
       key: 'resources',
       label: t('organization.navGroups.resources'),
-      items: pickItems(['sharedKb', 'sharedAgents']),
+      items: pickItems(['sharedKb', 'sharedLibraries', 'sharedAgents']),
     },
   ].filter((group) => group.items.length > 0)
 })
@@ -1836,7 +1873,7 @@ watch(() => props.visible, (newVal) => {
   if (newVal) {
     lockBackgroundScroll()
     void scrollContentToTop()
-    currentSection.value = 'basic'
+    currentSection.value = props.openLibraries && props.mode !== 'create' ? 'sharedLibraries' : 'basic'
     memberSearchQuery.value = ''
     joinRequestSearchQuery.value = ''
     approvePopupRequestId.value = null
@@ -1896,6 +1933,28 @@ watch(addMemberPopupVisible, (visible) => {
 </script>
 
 <style scoped lang="less">
+.library-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: 100%;
+  margin: 10px 0;
+  padding: 16px;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  color: var(--td-text-color-primary);
+  background: var(--td-bg-color-container);
+  border: 1px solid var(--td-component-border);
+  border-radius: 8px;
+  &:hover, &:focus-visible { border-color: var(--td-brand-color); }
+  > .t-icon, .library-open { color: var(--td-brand-color); }
+  .library-name { flex: 1; min-width: 100px; overflow-wrap: anywhere; font-weight: 500; }
+  small { color: var(--td-text-color-secondary); }
+  .library-open { display: inline-flex; align-items: center; gap: 3px; }
+}
+
 @primary-color: var(--td-brand-color);
 @primary-light: var(--td-brand-color-light);
 @primary-lighter: var(--td-component-stroke);

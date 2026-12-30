@@ -46,13 +46,28 @@ func (h *DocumentLibraryHandler) resumeRoute(run RoutingRun) {
 	if db.Where("tenant_id=? AND document_id=? AND version=?", run.TenantID, run.DocumentID, run.Version).Take(&v).Error != nil {
 		return
 	}
+	actorTenant := run.TenantID
+	if run.CallerTenantID != 0 {
+		actorTenant = run.CallerTenantID
+	}
 	var member struct{ Role types.TenantRole }
 	q := db.Table("tenant_members m").Select("m.role").Joins("JOIN users u ON u.id=m.user_id AND u.is_active=? AND u.deleted_at IS NULL", true).
-		Where("m.tenant_id=? AND m.user_id=? AND m.status=? AND m.deleted_at IS NULL", run.TenantID, run.Actor, types.TenantMemberStatusActive).Limit(1).Scan(&member)
+		Where("m.tenant_id=? AND m.user_id=? AND m.status=? AND m.deleted_at IS NULL", actorTenant, run.Actor, types.TenantMemberStatusActive).Limit(1).Scan(&member)
 	if q.Error != nil {
 		return
 	}
-	if !member.Role.HasPermission(types.TenantRoleContributor) || v.ParseStatus != "ready" || v.EffectiveAt == nil || (run.Kind == "test" && !member.Role.HasPermission(types.TenantRoleAdmin)) {
+	caller := types.Caller{TenantID: actorTenant, UserID: run.Actor, Role: member.Role}
+	var grant *libraryGrant
+	if run.CallerTenantID != 0 {
+		grants, err := librarySources(db, caller, run.TenantID, false)
+		if err != nil {
+			return
+		}
+		if len(grants) == 1 && grants[0].Role.HasPermission(types.OrgRoleEditor) && run.Kind == "upload" {
+			grant = &grants[0]
+		}
+	}
+	if (run.CallerTenantID != 0 && grant == nil) || !member.Role.HasPermission(types.TenantRoleContributor) || v.ParseStatus != "ready" || v.EffectiveAt == nil || (run.Kind == "test" && !member.Role.HasPermission(types.TenantRoleAdmin)) {
 		pending.Queued = false
 		pending.State = "cancelled"
 		pending.Error = "stale"
@@ -63,13 +78,16 @@ func (h *DocumentLibraryHandler) resumeRoute(run RoutingRun) {
 	if err != nil || tenant == nil {
 		return
 	}
-	ctx = types.WithCaller(ctx, types.Caller{TenantID: run.TenantID, UserID: run.Actor, Role: member.Role})
+	ctx = types.WithCaller(ctx, caller)
 	ctx = context.WithValue(ctx, types.UserIDContextKey, run.Actor)
 	ctx = context.WithValue(ctx, types.TenantRoleContextKey, member.Role)
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/document-library/routing", nil)
 	task := &gin.Context{Request: req}
 	task.Set(types.UserIDContextKey.String(), run.Actor)
-	task.Set(types.TenantIDContextKey.String(), run.TenantID)
+	task.Set(types.TenantIDContextKey.String(), actorTenant)
+	if grant != nil {
+		task.Set(libraryScopeKey, grant)
+	}
 	h.executeRoute(task, run, h.routingSettings(task), v)
 }

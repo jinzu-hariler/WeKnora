@@ -76,6 +76,8 @@ def main():
     if any("\n" in str(value) or "\r" in str(value) for value in config["services"]["app"]["environment"].values()):
         raise SystemExit("Multiline environment values require explicit export handling.")
     environment = config["services"]["app"].pop("environment")
+    for key in ("MEDIA_EXPORT_TENANT", "MEDIA_EXPORT_KB"):
+        environment.pop(key, None)
     (private / "app.env").write_text("".join(f"{key}={value}\n" for key, value in environment.items()))
     database_password = environment.get("DB_PASSWORD")
     if not database_password:
@@ -92,8 +94,7 @@ def main():
     locations = {
         "/var/lib/postgresql/data": "postgres", "/data/files": "files", "/run/docreader-auth": "auth",
         "/data": "redis", "/src": "frontend", "/src/node_modules": "deps", "/opt/node": "node",
-        "/app/WeKnora-dev": "backend/WeKnora", "/opt/media-python": "media-python",
-        "/opt/media-reference": "media-reference", "/app/migrations": "migrations",
+        "/app/WeKnora-dev": "backend/WeKnora", "/app/migrations": "migrations",
         "/app/config/config.yaml": "config/config.yaml", "/relay.py": "scripts/model_relay.py",
         "/word_converter.py": "scripts/word_converter.py",
     }
@@ -130,8 +131,6 @@ def main():
     try:
         (staging / "backend").mkdir()
         shutil.copy2(mounts["/app/WeKnora-dev"], staging / "backend/WeKnora")
-        for target in ("/opt/media-python", "/opt/media-reference"):
-            shutil.copytree(mounts[target], staging / locations[target], symlinks=True)
         shutil.copytree(PROJECT / "migrations", staging / "migrations")
         shutil.copytree(PROJECT / "config", staging / "config")
         shutil.copytree(PROJECT / "frontend", staging / "frontend", symlinks=True,

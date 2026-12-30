@@ -29,10 +29,11 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DocumentUpload } from '@/stores/documentUploadQueue'
-import { findDocumentCandidates, libraryVersionText, type LibraryCandidate } from '@/api/document-library'
+import type { createLibraryAPI, LibraryCandidate } from '@/api/document-library'
 import { reviewRows } from '../documentWorkspace'
 
-const props = defineProps<{item: DocumentUpload; target: LibraryCandidate | null}>()
+const props = defineProps<{api: ReturnType<typeof createLibraryAPI>; item: DocumentUpload; target: LibraryCandidate | null}>()
+const { findDocumentCandidates, libraryVersionText } = props.api
 const { t } = useI18n()
 const w = (key: string) => t('documentLibrary.desk.' + key)
 const candidate = computed(() => props.target ?? props.item.candidates[0])

@@ -68,7 +68,7 @@ func decodeRoute(raw string) routeResult {
 
 func (h *DocumentLibraryHandler) listRouting(c *gin.Context, rows []map[string]any) routingSettings {
 	var cfg routingSettings
-	if c.Query("view") != "trash" && libraryEditor(c) {
+	if c.Query("view") != "trash" && sharedLibrary(c) == nil && libraryEditor(c) {
 		cfg = h.routingSettings(c)
 		cfg.Prompt, cfg.AdvisorRule, cfg.MediaRule, cfg.ModelID = "", "", "", ""
 	}
@@ -178,6 +178,9 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 	pending := routeResult{Durable: true, Queued: true, State: "running", Started: time.Now().Unix(), Job: uuid.NewString(), AdvisorID: cfg.AdvisorID, MediaID: cfg.MediaID}
 	token := pending.encode()
 	run := RoutingRun{ID: pending.Job, TenantID: v.TenantID, DocumentID: v.DocumentID, Version: v.Version, Started: pending.Started, Result: token, Kind: kind, DueAt: pending.Started, Actor: types.CallerFromContext(c.Request.Context()).UserID, AutoLink: auto}
+	if sharedLibrary(c) != nil {
+		run.CallerTenantID = types.CallerFromContext(c.Request.Context()).TenantID
+	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if routeDoc(tx, v, previous).UpdateColumn("routing", token).RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
@@ -188,6 +191,10 @@ func (h *DocumentLibraryHandler) enqueueRoute(c *gin.Context, cfg routingSetting
 	}
 	select {
 	case h.routingSlots <- struct{}{}:
+		if run.CallerTenantID != 0 {
+			go func() { defer func() { <-h.routingSlots }(); h.resumeRoute(run) }()
+			return true
+		}
 		task := c.Copy()
 		task.Request = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		task.Request.Body = nil

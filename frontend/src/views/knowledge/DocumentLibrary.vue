@@ -1,15 +1,15 @@
 <template>
   <main class="document-library-page" :class="{ dragging }" @dragover="dragOver" @dragleave="dragLeave" @drop="dropFiles">
-    <LibraryBrowser :pending-count="editable ? queue.pending.length : 0" :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
+    <LibraryBrowser :api="api" :can-download="canDownload" :target-label="targetLabel" :pending-count="editable ? queue.pending.length : 0" :key="storageKey" :storage-key="storageKey" :docs="documents" :trash="trash"
       :legacy="legacy" :loading="loading" :failed="loadFailed" :editable="editable" :can-manage="canManage" :can-purge="canPurge"
-      :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="loadDocuments()" @pick="fileInput?.click()" @history="openVersions" @links="openLinks"
+      :routing="routing" :admin="canRetrySync" @routed="loadDocuments(true)" @visible="loadVisibleLinks" @refresh="refreshLibrary" @pick="fileInput?.click()" @history="openVersions" @links="openLinks"
       @read="doc => readVersion(doc.id, doc.current_version, undefined, doc.file_name)">
+      <template #source><slot name="source"/></template>
       <template v-if="editable && directActivation" #upload>
-        <t-button v-if="canRetrySync" theme="default" variant="outline" @click="sourcesVisible = true">
+        <t-button v-if="canRetrySync && !source" theme="default" variant="outline" @click="sourcesVisible = true">
           <template #icon><t-icon name="data-base" /></template>
           {{ t('datasource.library.title') }}
         </t-button>
-        <MediaExports v-if="routing?.media_id" :kb="routing.media_id" />
         <t-button theme="default" variant="outline" @click="folderInput?.click()">
           <template #icon><t-icon name="folder-open" /></template>
           {{ t('upload.uploadFolder') }}
@@ -39,11 +39,18 @@
       <template v-if="editable" #queue>
         <t-alert v-if="!directActivation && !loading && !loadFailed" theme="warning" :message="a('upgrade')" />
         <t-alert v-if="inboxFailed" theme="warning" :message="t('documentLibrary.batch.inboxFailed')" />
-        <DocumentUploadBatch v-if="directActivation" @review="openReview" @skip="skipReview" />
+        <DocumentUploadBatch :source="source?.id" v-if="directActivation" @review="openReview" @skip="skipReview" />
       </template>
     </LibraryBrowser>
 
-    <t-dialog v-if="sourcesVisible && canRetrySync" :visible="true" :header="t('datasource.library.title')"
+    <t-dialog v-if="incoming" :visible="true" :header="t('documentLibrary.upload')" :confirm-btn="t('documentLibrary.upload')" :cancel-btn="t('common.cancel')" @confirm="confirmUpload" @close="incoming = null">
+      <strong>{{ targetLabel }}</strong>
+      <p>{{ t('documentLibrary.sharing.uploadHint', { count: incoming.files.length }) }}</p>
+      <div class="upload-files">
+        <div v-for="(file, i) in incoming.files" :key="i">{{ file.webkitRelativePath || file.name }}</div>
+      </div>
+    </t-dialog>
+    <t-dialog v-if="sourcesVisible && canRetrySync && !source" :visible="true" :header="t('datasource.library.title')"
       :footer="false" width="min(900px, 94vw)" :close-on-overlay-click="false" @close="closeSources">
       <div style="max-height: 68vh; overflow: auto; padding: 0 4px 12px">
         <DataSourceSettings library kb-id="" />
@@ -80,7 +87,8 @@
           </t-button>
         </div>
       </template>
-      <UploadComparison v-if="reviewItem.candidates.length" :item="reviewItem" :target="versionOf" />
+      <p v-if="source">{{ targetLabel }}</p>
+      <UploadComparison :api="api" v-if="reviewItem.candidates.length" :item="reviewItem" :target="versionOf" />
       <template v-else>
         <strong class="review-name">{{ reviewItem.name }}</strong>
         <p class="incoming-preview">{{ reviewItem.preview || t('documentLibrary.desk.noText') }}</p>
@@ -108,6 +116,7 @@
       :confirm-btn="{ content: $t('documentLibrary.saveLinks'), disabled: linksLoading || !selectedKnowledgeBaseIds.length }"
       :cancel-btn="$t('documentLibrary.cancel')"
       @confirm="saveLinks">
+      <p v-if="source">{{ targetLabel }}</p>
       <t-alert v-if="linkVersion" theme="info" :message="a('effective')+' V'+linkVersion" />
       <div class="library-links-current">
         <div v-for="link in links" :key="link.id" class="library-link-row">
@@ -119,7 +128,8 @@
         <t-loading v-if="linksLoading" />
         <p v-else-if="links.length === 0" class="library-links-empty">{{ $t('documentLibrary.noLinkedKnowledgeBases') }}</p>
       </div>
-      <t-select v-model="selectedKnowledgeBaseIds" multiple clearable :disabled="linksLoading"
+      <t-alert v-if="source && !linksLoading && !availableKnowledgeBases.length" theme="info" :message="t('documentLibrary.sharing.noTargets')" />
+      <t-select v-else v-model="selectedKnowledgeBaseIds" multiple clearable :disabled="linksLoading"
         :options="availableKnowledgeBases" :placeholder="$t('documentLibrary.chooseKnowledgeBases')" />
     </t-dialog>
 
@@ -152,12 +162,12 @@
           <t-alert v-if="version.review_note" theme="warning" style="white-space:pre-wrap;overflow-wrap:anywhere" :message="version.review_note"/>
           <div class="version-tools">
           <t-button v-if="!legacy" variant="text" size="small" @click="readVersion(activeDocumentId,version.version,undefined,version.file_name)">{{ t('documentLibrary.desk.preview') }}</t-button>
-          <t-button variant="text" size="small" @click="downloadVersion(version)">
+          <t-button v-if="canDownload" variant="text" size="small" @click="downloadVersion(version)">
             <t-icon name="download" /> {{ $t('documentLibrary.download') }}
           </t-button>
           <t-button v-if="!legacy && version.version !== baseline" variant="text" size="small"
             @click="readVersion(activeDocumentId, Math.max(baseline,version.version), Math.min(baseline,version.version))">{{ t('documentLibrary.desk.compare') }}</t-button>
-          <t-popconfirm v-if="editable && directActivation && (version.review_note ? canRetrySync && version.version === activeVersion : version.version !== activeVersion) && version.parse_status === 'ready'" :content="a('restoreHint')"
+          <t-popconfirm v-if="editable && directActivation && (version.review_note ? canRetrySync && version.version === activeVersion : version.version !== activeVersion && (!source || version.effective_at || version.version === effectiveVersion)) && version.parse_status === 'ready'" :content="[targetLabel, version.review_note ? t('documentLibrary.sharing.approveHint') : a('restoreHint')].filter(Boolean).join(' · ')"
             @confirm="restoreVersion(version)">
             <t-button variant="text" size="small"><t-icon name="rollback" /> {{ version.review_note ? t('documentLibrary.desk.publishReviewed') : t('documentLibrary.restore') }}</t-button>
           </t-popconfirm>
@@ -179,28 +189,34 @@ import { collectDroppedFiles } from '../platform/collectDroppedFiles'
 import { defineAsyncComponent } from 'vue'
 const PdfSourceViewer = defineAsyncComponent(() => import('@/components/source-preview/PdfSourceViewer.vue'))
 const DataSourceSettings = defineAsyncComponent(() => import('./settings/DataSourceSettings.vue'))
-import MediaExports from './components/MediaExports.vue'
 import LibraryBrowser from './components/LibraryBrowser.vue'
 import { compareParagraphs } from './documentWorkspace'
 import UploadComparison from './components/UploadComparison.vue'
 import DocumentUploadBatch from './components/DocumentUploadBatch.vue'
 import {
-  listPendingOriginals, checkOriginal, confirmOriginal, skipOriginal, downloadPendingOriginal,
-  reparseDocument, type RoutingSettings, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText, listDocumentLibrary, listDocumentLinks,
-  listDocumentVersions, restoreDocumentVersion,
-  type LibraryCandidate, type LibraryDocument, type LibraryLink, type LibraryVersion,
+  createLibraryAPI, type SharedLibrary, type RoutingSettings, type LibraryCandidate, type LibraryDocument, type LibraryLink, type LibraryVersion,
 } from '@/api/document-library'
 import { listKnowledgeBases } from '@/api/knowledge-base'
 import { documentLinkOptions, type LinkTarget } from './documentLibraryTargets'
 
+const props = defineProps<{ source?: SharedLibrary }>()
+const emit = defineEmits<{ access: []; localLoaded: [empty: boolean] }>()
+const api = createLibraryAPI(props.source?.id, () => emit('access'))
+const {
+  listPendingOriginals, checkOriginal, confirmOriginal, skipOriginal, downloadPendingOriginal,
+  reparseDocument, retryLibrarySync, addDocumentLink, downloadDocumentVersion, libraryVersionText,
+  listDocumentLibrary, listDocumentLinks, listDocumentVersions, restoreDocumentVersion,
+} = api
 const auth = useAuthStore()
-const editable = computed(() => auth.hasRole('contributor'))
+const editable = computed(() => auth.hasRole('contributor') && props.source?.role !== 'viewer')
+const canDownload = computed(() => !props.source || editable.value)
 const loading = ref(false)
 const loadFailed = ref(false)
 const { t } = useI18n()
-const queue = useDocumentUploads()
+const targetLabel = computed(() => props.source ? t('documentLibrary.sharing.target', { name: props.source.name }) : '')
+const queue = useDocumentUploads(props.source?.id)
 const a = (key: string) => t('documentLibrary.activation.' + key)
-const canRetrySync = computed(() => auth.hasRole('admin'))
+const canRetrySync = computed(() => props.source ? editable.value && props.source.role === 'admin' : auth.hasRole('admin'))
 const sourcesVisible = ref(false)
 function closeSources() {
   sourcesVisible.value = false
@@ -213,7 +229,7 @@ const syncFailed = ref(false)
 const syncing = ref(false)
 const revisionInput = ref<HTMLInputElement | null>(null)
 const versionsLoading = ref(false)
-const storageKey = computed(() => String(auth.effectiveTenantId) + '.' + auth.user?.id)
+const storageKey = computed(() => String(auth.effectiveTenantId) + '.' + auth.user?.id + (props.source ? '.shared.' + props.source.id : ''))
 const legacy = ref(true)
 const directActivation = ref(false)
 const canManage = ref(false)
@@ -241,7 +257,7 @@ async function readVersion(id:string, version:number, previous?:number, name?: s
   reader.value = { loading: true, failed: false, truncated: false, compare: !!previous, panes: [] }
   const current = reader.value
   try {
-    if (!previous && name && /\.pdf$/i.test(name)) {
+    if (canDownload.value && !previous && name && /\.pdf$/i.test(name)) {
       current.name = name
       current.pdf = await (await downloadDocumentVersion(id,version)).arrayBuffer()
       return
@@ -280,7 +296,10 @@ const knowledgeBases = ref<LinkTarget[]>([])
 const targetConfig = import.meta.glob<Record<string, string[]>>('./.documentLibraryTargets.json', {
   eager: true, import: 'default',
 })['./.documentLibraryTargets.json']
-const availableKnowledgeBases = computed(() => documentLinkOptions(
+const sharedTargets = ref<LinkTarget[]>([])
+const availableKnowledgeBases = computed(() => props.source
+  ? documentLinkOptions(props.source.id, sharedTargets.value, links.value.map(link => link.knowledge_base_id))
+  : documentLinkOptions(
   auth.effectiveTenantId, knowledgeBases.value, links.value.map(link => link.knowledge_base_id),
   routing.value?.threshold ? { [String(auth.effectiveTenantId)]: [routing.value.advisor_id, routing.value.media_id] } : targetConfig,
 ))
@@ -303,9 +322,15 @@ async function fetchRows(bin: boolean, request: number) {
 const routing = ref<RoutingSettings>()
 let syncPolls = 0
 let poll: ReturnType<typeof setTimeout> | undefined
+function refreshLibrary() {
+  emit('access')
+  void loadDocuments()
+}
+let disposed = false
 let listRequest = 0
-onBeforeUnmount(() => { ++listRequest; clearTimeout(poll) })
+onBeforeUnmount(() => { disposed = true; ++listRequest; clearTimeout(poll) })
 async function loadDocuments(background = false) {
+  if (disposed) return
   clearTimeout(poll)
   const request = ++listRequest
   if (!background) loading.value = true
@@ -314,6 +339,16 @@ async function loadDocuments(background = false) {
     const result = await fetchRows(false,request)
     if (request !== listRequest) return
     const manage = !!result.can_manage && editable.value
+    if (props.source) {
+      if (manage !== editable.value || !!result.can_approve !== canRetrySync.value) {
+        documents.value = trash.value = []
+        emit('access')
+        return
+      }
+      const id = props.source.id
+      sharedTargets.value = Object.values(result.shared_targets ?? {}).filter(kb => kb.writable)
+        .map(kb => ({ id: kb.id, name: kb.name, tenant_id: id, type: 'document' }))
+    }
     const recycled = manage ? (await fetchRows(true,request)).data : []
     if (request !== listRequest) return
     if (manage && !background && !queue.busy) {
@@ -332,14 +367,24 @@ async function loadDocuments(background = false) {
     directActivation.value = !!result.direct_activation
     canManage.value = manage
     canPurge.value = manage && !!result.can_purge
+    if (!props.source && !background) {
+      emit('localLoaded', !documents.value.length && !trash.value.length && !inboxFailed.value &&
+        !queue.busy && !queue.unfinished && !queue.pending.length)
+    }
   } catch {
-    if (request === listRequest) loadFailed.value = true
+    if (request === listRequest) {
+      if (props.source) {
+        documents.value = trash.value = []
+        canManage.value = directActivation.value = false
+      }
+      loadFailed.value = true
+    }
   } finally {
     if (request === listRequest) {
       loading.value = false
       // Poll only outstanding links. Don't keep refreshing an abandoned parse forever.
       if (!background) syncPolls = 0
-      const pending = documents.value.some(d => d.business_metadata != null &&
+      const pending = documents.value.some(d => (props.source || d.business_metadata != null) &&
         Number(d.link_count) > Number(d.synced_count) + Number(d.failed_count))
       if (!pending) syncPolls = 0
       if (!loadFailed.value && (documents.value.some(doc => doc.routing?.state === 'running') ||
@@ -350,12 +395,24 @@ async function loadDocuments(background = false) {
   }
 }
 
+const incoming = ref<{ files: File[]; target?: LibraryCandidate } | null>(null)
+function enqueue(files: File[], target?: LibraryCandidate) {
+  if (disposed || !files.length || !editable.value || !directActivation.value) return
+  if (props.source) incoming.value = { files, target }
+  else void queue.enqueue(files, target)
+}
+function confirmUpload() {
+  if (!disposed && incoming.value && editable.value && directActivation.value) {
+    void queue.enqueue(incoming.value.files, incoming.value.target)
+  }
+  incoming.value = null
+}
 function onFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? []).filter(file =>
     !file.webkitRelativePath?.split('/').some(segment => segment.startsWith('.')))
   input.value = ''
-  if (editable.value && directActivation.value) void queue.enqueue(files)
+  enqueue(files)
 }
 
 function dragOver(event: DragEvent) {
@@ -382,7 +439,7 @@ async function dropFiles(event: DragEvent) {
   const files = await collectDroppedFiles(event)
   if (!editable.value || tenant !== auth.effectiveTenantId || user !== auth.user?.id) return
   if (!files.length) return MessagePlugin.warning(t('knowledgeBase.dragFileNotText'))
-  void queue.enqueue(files)
+  enqueue(files)
 }
 
 async function downloadPending(item: DocumentUpload) {
@@ -497,7 +554,7 @@ async function openVersions(document: LibraryDocument) {
   activeVersion.value = document.current_version
   versionsTitle.value = document.title
   versions.value = []
-  syncFailed.value = !!document.failed_count
+  syncFailed.value = !!document.failed_count || !!document.needs_sync_retry
   versionsDialog.value = true
   versionsLoading.value = true
   try {
@@ -520,7 +577,7 @@ function uploadRevision(event: Event) {
   input.value = ''
   if (!file || !editable.value || !directActivation.value || !versions.value[0]) return
   const { document_id, file_name, version } = versions.value[0]
-  void queue.enqueue([file], { document_id, file_name, version, title: versionsTitle.value, matched_terms: 0, match_percent: 0 })
+  enqueue([file], { document_id, file_name, version, title: versionsTitle.value, matched_terms: 0, match_percent: 0 })
   versionsDialog.value = false
 }
 
@@ -593,7 +650,7 @@ async function openLinks(document: LibraryDocument) {
   linksDialog.value = true
   try {
     // Documents exist independently of KBs. Only the link picker needs their list.
-    const [result, bases] = await Promise.all([listDocumentLinks(document.id), listKnowledgeBases()])
+    const [result, bases] = await Promise.all([listDocumentLinks(document.id), props.source ? null : listKnowledgeBases()])
     if (activeDocumentId.value !== document.id) return
     updateOpenLinks(document.id, result?.data || [])
     knowledgeBases.value = bases?.data || []
@@ -620,7 +677,7 @@ async function saveLinks() {
   try {
     for (const knowledgeBaseId of selected) {
       if (auth.effectiveTenantId !== tenant || activeDocumentId.value !== documentId) return
-      await addDocumentLink(documentId, knowledgeBaseId)
+      await addDocumentLink(documentId, knowledgeBaseId, props.source ? linkVersion.value : undefined)
     }
     if (activeDocumentId.value !== documentId) return
     selectedKnowledgeBaseIds.value = []
@@ -650,8 +707,9 @@ async function downloadVersion(version: LibraryVersion) {
 
 async function restoreVersion(version: LibraryVersion) {
   try {
-    const response = await restoreDocumentVersion(activeDocumentId.value, version.version)
-    if (response.sync_failed) MessagePlugin.warning(t('documentLibrary.syncFailed'))
+    const response = await restoreDocumentVersion(activeDocumentId.value, version.version, activeVersion.value, !!version.review_note)
+    if (response.data?.review_note) MessagePlugin.warning(t('documentLibrary.desk.reviewHold'))
+    else if (response.sync_failed) MessagePlugin.warning(t('documentLibrary.syncFailed'))
     else MessagePlugin.success(t('documentLibrary.uploadSuccess'))
     await loadDocuments()
     const document = documents.value.find(item => item.id === activeDocumentId.value)
@@ -679,13 +737,17 @@ watch(storageKey, () => {
   linksDialog.value = versionsDialog.value = false
   reviewItem.value = reader.value = null
   activeDocumentId.value = ''
-  void loadDocuments()
+  // The parent remounts this view for a new account or library. The old API
+  // instance still targets the previous library until it is unmounted.
+  ++listRequest
+  clearTimeout(poll)
 }, { flush: 'sync' })
 onMounted(() => loadDocuments())
 </script>
 
 <style scoped lang="less">
 .document-library-page { width:100%; height:100%; min-width:0; overflow:auto; color:var(--td-text-color-primary); background:var(--td-bg-color-container); }
+.upload-files {max-height:28vh; overflow:auto; overflow-wrap:anywhere; font-size:13px}
 .dragging { outline: 2px dashed var(--td-brand-color); outline-offset:-4px; }
 .document-library-file-input { display:none; }
 .review-actions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
